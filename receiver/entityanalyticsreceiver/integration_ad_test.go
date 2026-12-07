@@ -18,7 +18,10 @@
 package entityanalyticsreceiver
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"strings"
 	"testing"
@@ -122,7 +125,7 @@ func TestADReceiverStatePersistence(t *testing.T) {
 	checkActionCounts(t, sink1.AllLogs(), map[string]int{"discovered": 1})
 
 	var cursor time.Time
-	err = store.Get("ad.cursor.when_changed", &cursor)
+	err = store.Get("ad.cursor.user.when_changed", &cursor)
 	if err != nil {
 		t.Fatalf("cursor should be persisted after sync: %v", err)
 	}
@@ -143,6 +146,86 @@ func TestADReceiverStatePersistence(t *testing.T) {
 		t.Fatalf("second receiver shutdown failed: %v", err)
 	}
 	checkActionCounts(t, sink2.AllLogs(), map[string]int{"modified": 1})
+}
+
+// TestADProviderGroupMemberList checks that adProvider passes
+// preserve_group_member_list to the provider: the member attribute of a
+// user's groups is removed unless the option is set.
+func TestADProviderGroupMemberList(t *testing.T) {
+	fix := &adFixture{
+		users: []adEntry{
+			{
+				dn: "cn=alice,dc=example,dc=com",
+				attrs: map[string][]string{
+					"cn":                {"alice"},
+					"distinguishedName": {"cn=alice,dc=example,dc=com"},
+					"memberOf":          {"cn=staff,dc=example,dc=com"},
+					"whenChanged":       {"20260101120000.0Z"},
+				},
+			},
+		},
+		groups: []adEntry{
+			{
+				dn: "cn=staff,dc=example,dc=com",
+				attrs: map[string][]string{
+					"cn":                {"staff"},
+					"distinguishedName": {"cn=staff,dc=example,dc=com"},
+					"member":            {"cn=alice,dc=example,dc=com"},
+					"whenChanged":       {"20260101120000.0Z"},
+				},
+			},
+		},
+	}
+	ldapURL := startADIntegLDAPServer(t, fix)
+
+	for _, preserve := range []bool{false, true} {
+		t.Run(fmt.Sprintf("preserve_%t", preserve), func(t *testing.T) {
+			prov, err := adProvider(confmap.NewFromStringMap(map[string]any{
+				"ad_url":                     ldapURL,
+				"ad_base_dn":                 "DC=example,DC=com",
+				"ad_user":                    "cn=admin,dc=example,dc=com",
+				"ad_password":                "pass",
+				"dataset":                    "users",
+				"preserve_group_member_list": preserve,
+			}))
+			if err != nil {
+				t.Fatalf("adProvider: %v", err)
+			}
+
+			var docs []entcollect.Document
+			pub := func(_ context.Context, doc entcollect.Document) error {
+				docs = append(docs, doc)
+				return nil
+			}
+			buf := entcollect.NewBuffer(newMemoryStore())
+			err = prov.FullSync(t.Context(), buf, pub, slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatalf("FullSync: %v", err)
+			}
+
+			if len(docs) != 1 {
+				t.Fatalf("got %d documents, want 1", len(docs))
+			}
+			b, err := json.Marshal(docs[0].Fields["activedirectory"])
+			if err != nil {
+				t.Fatalf("marshal activedirectory field: %v", err)
+			}
+			var got struct {
+				Groups []map[string]any `json:"groups"`
+			}
+			err = json.Unmarshal(b, &got)
+			if err != nil {
+				t.Fatalf("unmarshal activedirectory field: %v", err)
+			}
+			if len(got.Groups) != 1 {
+				t.Fatalf("got %d groups, want 1: %s", len(got.Groups), b)
+			}
+			_, hasMember := got.Groups[0]["member"]
+			if hasMember != preserve {
+				t.Errorf("group has member = %t, want %t: %s", hasMember, preserve, b)
+			}
+		})
+	}
 }
 
 // registerTestADFactory registers a ProviderFactory that creates a real
