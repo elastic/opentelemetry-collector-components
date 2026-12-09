@@ -54,6 +54,15 @@ import (
 )
 
 const (
+	// APIKeyIDAttribute is the client.AuthData attribute for the API key ID.
+	APIKeyIDAttribute = "api_key"
+	// UsernameAttribute is the client.AuthData attribute for the authenticated username.
+	UsernameAttribute = "username"
+	// MatchedPrivilegeSetIDsAttribute contains the IDs of all granted any_of
+	// entries, in config order. It is present on successful authentication
+	// when the alternatives have IDs.
+	MatchedPrivilegeSetIDsAttribute = "matched_privilege_set_ids"
+
 	// elasticsearchAuthHeader and elasticsearchAuthScheme are the header and
 	// scheme used to send the API Key to Elasticsearch, regardless of how the
 	// client sent it to the collector.
@@ -64,6 +73,7 @@ const (
 var (
 	errAuthorizationHeaderInvalid = errors.New("invalid API Key")
 	errHasPrivilegesTimeout       = errors.New("has privileges request timed out")
+	errPrivilegesDenied           = errors.New("required privilege checks were not satisfied")
 
 	_ client.AuthData      = (*authData)(nil)
 	_ extensionauth.Server = (*authenticator)(nil)
@@ -109,11 +119,6 @@ type cacheEntry struct {
 	data *authData
 }
 
-// MatchedPrivilegeSetIDsAttribute is the client.AuthData attribute that
-// contains the IDs of all granted any_of entries, in config order.
-// It is present on successful authentication when the alternatives have IDs.
-const MatchedPrivilegeSetIDsAttribute = "matched_privilege_set_ids"
-
 type authData struct {
 	username               string
 	apiKeyID               string
@@ -122,9 +127,9 @@ type authData struct {
 
 func (a *authData) GetAttribute(name string) any {
 	switch name {
-	case "api_key":
+	case APIKeyIDAttribute:
 		return a.apiKeyID
-	case "username":
+	case UsernameAttribute:
 		return a.username
 	case MatchedPrivilegeSetIDsAttribute:
 		if len(a.matchedPrivilegeSetIDs) == 0 {
@@ -137,7 +142,7 @@ func (a *authData) GetAttribute(name string) any {
 }
 
 func (a *authData) GetAttributeNames() []string {
-	names := []string{"username", "api_key"}
+	names := []string{UsernameAttribute, APIKeyIDAttribute}
 	if len(a.matchedPrivilegeSetIDs) != 0 {
 		names = append(names, MatchedPrivilegeSetIDsAttribute)
 	}
@@ -306,20 +311,21 @@ func getHeader(headers map[string][]string, titlecase, lowercase string) (string
 	return "", false
 }
 
-// checkPrivileges reports whether the API key is granted. The auth data is valid only on success.
-func (a *authenticator) checkPrivileges(ctx context.Context, authHeaderValue string) (authData, bool, error) {
+type privilegeAlternative struct {
+	id     string
+	checks []types.ApplicationPrivilegesCheck
+}
+
+// checkPrivileges verifies the API key in one Elasticsearch request.
+func (a *authenticator) checkPrivileges(ctx context.Context, authHeaderValue string) (*authData, error) {
 	clientMetadata := client.FromContext(ctx).Metadata
 	required, err := privilegeChecks(clientMetadata, a.config.ApplicationPrivileges)
 	if err != nil {
-		return authData{}, false, err
+		return nil, err
 	}
 	// Request the required and alternative privileges together, so any_of
 	// costs no additional round trips. An alternative whose dynamic resources
 	// need missing metadata cannot be granted, so it is left out.
-	type privilegeAlternative struct {
-		id     string
-		checks []types.ApplicationPrivilegesCheck
-	}
 	alternatives := make([]privilegeAlternative, 0, len(a.config.AnyOf))
 	n := len(required)
 	for _, set := range a.config.AnyOf {
@@ -329,13 +335,13 @@ func (a *authenticator) checkPrivileges(ctx context.Context, authHeaderValue str
 			if errors.As(err, &metadataErr) {
 				continue
 			}
-			return authData{}, false, err
+			return nil, err
 		}
 		alternatives = append(alternatives, privilegeAlternative{id: set.ID, checks: checks})
 		n += len(checks)
 	}
 	if len(a.config.AnyOf) != 0 && len(alternatives) == 0 {
-		return authData{}, false, errNoAlternative
+		return nil, errNoAlternative
 	}
 	applications := make([]types.ApplicationPrivilegesCheck, 0, n)
 	applications = append(applications, required...)
@@ -363,32 +369,42 @@ func (a *authenticator) checkPrivileges(ctx context.Context, authHeaderValue str
 		} else if errors.Is(ctx.Err(), context.Canceled) {
 			err = parentCanceledError{cause: err}
 		}
-		return authData{}, false, err
+		return nil, err
 	}
-	data := authData{username: resp.Username}
-	if len(alternatives) == 0 {
-		if !resp.HasAllRequested {
-			return authData{}, false, nil
-		}
-		return data, true, nil
-	}
-	if !resp.HasAllRequested && !allGranted(resp.Application, required) {
-		return authData{}, false, nil
-	}
-	// The aggregate flag covers only the alternatives sent to Elasticsearch.
-	for _, alternative := range alternatives {
-		if resp.HasAllRequested || allGranted(resp.Application, alternative.checks) {
-			// Existing configurations without IDs only need the allow decision.
-			if alternative.id == "" {
-				return data, true, nil
+	return evaluatePrivileges(resp, required, alternatives)
+}
+
+// evaluatePrivileges resolves the authorization decision and records the
+// matching alternatives that have IDs.
+func evaluatePrivileges(resp *hasprivileges.Response, required []types.ApplicationPrivilegesCheck, alternatives []privilegeAlternative) (*authData, error) {
+	data := &authData{username: resp.Username}
+	if resp.HasAllRequested {
+		// The aggregate flag covers only the alternatives sent to Elasticsearch.
+		for _, alternative := range alternatives {
+			if alternative.id != "" {
+				data.matchedPrivilegeSetIDs = append(data.matchedPrivilegeSetIDs, alternative.id)
 			}
-			data.matchedPrivilegeSetIDs = append(data.matchedPrivilegeSetIDs, alternative.id)
 		}
+		return data, nil
+	}
+
+	if len(alternatives) == 0 || !allGranted(resp.Application, required) {
+		return nil, errPrivilegesDenied
+	}
+	for _, alternative := range alternatives {
+		if !allGranted(resp.Application, alternative.checks) {
+			continue
+		}
+		// Existing configurations without IDs only need the allow decision.
+		if alternative.id == "" {
+			return data, nil
+		}
+		data.matchedPrivilegeSetIDs = append(data.matchedPrivilegeSetIDs, alternative.id)
 	}
 	if len(data.matchedPrivilegeSetIDs) == 0 {
-		return authData{}, false, nil
+		return nil, errPrivilegesDenied
 	}
-	return data, true, nil
+	return data, nil
 }
 
 // privilegeChecks builds the _has_privileges checks for the given application
@@ -550,8 +566,21 @@ func (a *authenticator) Authenticate(ctx context.Context, headers map[string][]s
 		return newCtxWithAuthData(ctx, cacheEntry.data), nil
 	}
 
-	data, granted, err := a.checkPrivileges(ctx, authHeaderValue)
+	data, err := a.checkPrivileges(ctx, authHeaderValue)
 	if err != nil {
+		if errors.Is(err, errPrivilegesDenied) {
+			cacheEntry := &cacheEntry{
+				key: derivedKey,
+				err: errorWithDetails(
+					status.New(
+						codes.PermissionDenied,
+						"unauthorized",
+					), id, 0),
+			}
+			a.cache.Add(cacheKey, cacheEntry)
+			return ctx, cacheEntry.err
+		}
+
 		if isRetryableOverloadError(err) {
 			return ctx, errorWithDetails(status.New(
 				codes.ResourceExhausted, "failed to check privileges",
@@ -623,20 +652,8 @@ func (a *authenticator) Authenticate(ctx context.Context, headers map[string][]s
 				fmt.Sprintf("server error: %s", err.Error()),
 			), id, retryDelay)
 	}
-	if !granted {
-		cacheEntry := &cacheEntry{
-			key: derivedKey,
-			err: errorWithDetails(
-				status.New(
-					codes.PermissionDenied,
-					"unauthorized",
-				), id, 0),
-		}
-		a.cache.Add(cacheKey, cacheEntry)
-		return ctx, cacheEntry.err
-	}
 	data.apiKeyID = id
-	cacheEntry := &cacheEntry{key: derivedKey, data: &data}
+	cacheEntry := &cacheEntry{key: derivedKey, data: data}
 	a.cache.Add(cacheKey, cacheEntry)
 	return newCtxWithAuthData(ctx, cacheEntry.data), nil
 }
