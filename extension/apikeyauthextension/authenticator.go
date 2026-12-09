@@ -109,9 +109,15 @@ type cacheEntry struct {
 	data *authData
 }
 
+// MatchedPrivilegeSetIndicesAttribute is the client.AuthData attribute that
+// contains the zero-based indices of the granted any_of entries, in config order.
+// It is present on successful authentication when any_of is configured.
+const MatchedPrivilegeSetIndicesAttribute = "matched_privilege_set_indices"
+
 type authData struct {
-	username string
-	apiKeyID string
+	username                   string
+	apiKeyID                   string
+	matchedPrivilegeSetIndices []int
 }
 
 func (a *authData) GetAttribute(name string) any {
@@ -120,12 +126,22 @@ func (a *authData) GetAttribute(name string) any {
 		return a.apiKeyID
 	case "username":
 		return a.username
+	case MatchedPrivilegeSetIndicesAttribute:
+		if len(a.matchedPrivilegeSetIndices) == 0 {
+			return nil
+		}
+		return slices.Clone(a.matchedPrivilegeSetIndices)
+	default:
+		return nil
 	}
-	return nil
 }
 
 func (a *authData) GetAttributeNames() []string {
-	return []string{"username", "api_key"}
+	names := []string{"username", "api_key"}
+	if len(a.matchedPrivilegeSetIndices) != 0 {
+		names = append(names, MatchedPrivilegeSetIndicesAttribute)
+	}
+	return names
 }
 
 type authenticator struct {
@@ -290,37 +306,41 @@ func getHeader(headers map[string][]string, titlecase, lowercase string) (string
 	return "", false
 }
 
-// hasPrivileges checks if the API Key is valid and has the required privileges.
-func (a *authenticator) hasPrivileges(ctx context.Context, authHeaderValue string) (bool, string, error) {
+// checkPrivileges reports whether the API key is granted. The auth data is valid only on success.
+func (a *authenticator) checkPrivileges(ctx context.Context, authHeaderValue string) (authData, bool, error) {
 	clientMetadata := client.FromContext(ctx).Metadata
 	required, err := privilegeChecks(clientMetadata, a.config.ApplicationPrivileges)
 	if err != nil {
-		return false, "", err
+		return authData{}, false, err
 	}
 	// Request the required and alternative privileges together, so any_of
 	// costs no additional round trips. An alternative whose dynamic resources
 	// need missing metadata cannot be granted, so it is left out.
-	alternatives := make([][]types.ApplicationPrivilegesCheck, 0, len(a.config.AnyOf))
+	type privilegeAlternative struct {
+		index  int
+		checks []types.ApplicationPrivilegesCheck
+	}
+	alternatives := make([]privilegeAlternative, 0, len(a.config.AnyOf))
 	n := len(required)
-	for _, set := range a.config.AnyOf {
+	for index, set := range a.config.AnyOf {
 		checks, err := privilegeChecks(clientMetadata, set.ApplicationPrivileges)
 		if err != nil {
 			var metadataErr *metadataValidationError
 			if errors.As(err, &metadataErr) {
 				continue
 			}
-			return false, "", err
+			return authData{}, false, err
 		}
-		alternatives = append(alternatives, checks)
+		alternatives = append(alternatives, privilegeAlternative{index: index, checks: checks})
 		n += len(checks)
 	}
 	if len(a.config.AnyOf) != 0 && len(alternatives) == 0 {
-		return false, "", errNoAlternative
+		return authData{}, false, errNoAlternative
 	}
 	applications := make([]types.ApplicationPrivilegesCheck, 0, n)
 	applications = append(applications, required...)
-	for _, checks := range alternatives {
-		applications = append(applications, checks...)
+	for _, alternative := range alternatives {
+		applications = append(applications, alternative.checks...)
 	}
 	req := a.esClient.Security.HasPrivileges()
 	req.Header(elasticsearchAuthHeader, authHeaderValue)
@@ -343,17 +363,28 @@ func (a *authenticator) hasPrivileges(ctx context.Context, authHeaderValue strin
 		} else if errors.Is(ctx.Err(), context.Canceled) {
 			err = parentCanceledError{cause: err}
 		}
-		return false, "", err
+		return authData{}, false, err
 	}
-	// has_all_requested implies that every alternative is granted.
-	if len(alternatives) == 0 || resp.HasAllRequested {
-		return resp.HasAllRequested, resp.Username, nil
+	data := authData{username: resp.Username}
+	if len(alternatives) == 0 {
+		if !resp.HasAllRequested {
+			return authData{}, false, nil
+		}
+		return data, true, nil
 	}
-	granted := allGranted(resp.Application, required) &&
-		slices.ContainsFunc(alternatives, func(checks []types.ApplicationPrivilegesCheck) bool {
-			return allGranted(resp.Application, checks)
-		})
-	return granted, resp.Username, nil
+	if !resp.HasAllRequested && !allGranted(resp.Application, required) {
+		return authData{}, false, nil
+	}
+	// The aggregate flag covers only the alternatives sent to Elasticsearch.
+	for _, alternative := range alternatives {
+		if resp.HasAllRequested || allGranted(resp.Application, alternative.checks) {
+			data.matchedPrivilegeSetIndices = append(data.matchedPrivilegeSetIndices, alternative.index)
+		}
+	}
+	if len(data.matchedPrivilegeSetIndices) == 0 {
+		return authData{}, false, nil
+	}
+	return data, true, nil
 }
 
 // privilegeChecks builds the _has_privileges checks for the given application
@@ -515,7 +546,7 @@ func (a *authenticator) Authenticate(ctx context.Context, headers map[string][]s
 		return newCtxWithAuthData(ctx, cacheEntry.data), nil
 	}
 
-	hasPrivileges, username, err := a.hasPrivileges(ctx, authHeaderValue)
+	data, granted, err := a.checkPrivileges(ctx, authHeaderValue)
 	if err != nil {
 		if isRetryableOverloadError(err) {
 			return ctx, errorWithDetails(status.New(
@@ -588,7 +619,7 @@ func (a *authenticator) Authenticate(ctx context.Context, headers map[string][]s
 				fmt.Sprintf("server error: %s", err.Error()),
 			), id, retryDelay)
 	}
-	if !hasPrivileges {
+	if !granted {
 		cacheEntry := &cacheEntry{
 			key: derivedKey,
 			err: errorWithDetails(
@@ -600,13 +631,8 @@ func (a *authenticator) Authenticate(ctx context.Context, headers map[string][]s
 		a.cache.Add(cacheKey, cacheEntry)
 		return ctx, cacheEntry.err
 	}
-	cacheEntry := &cacheEntry{
-		key: derivedKey,
-		data: &authData{
-			username: username,
-			apiKeyID: id,
-		},
-	}
+	data.apiKeyID = id
+	cacheEntry := &cacheEntry{key: derivedKey, data: &data}
 	a.cache.Add(cacheKey, cacheEntry)
 	return newCtxWithAuthData(ctx, cacheEntry.data), nil
 }

@@ -1440,16 +1440,17 @@ func TestAuthenticator_AnyOf(t *testing.T) {
 		Resources:   []string{"*"},
 	}}
 	for _, tc := range []struct {
-		name     string
-		required []ApplicationPrivilegesConfig
-		grants   []string
-		wantCode codes.Code
+		name        string
+		required    []ApplicationPrivilegesConfig
+		grants      []string
+		wantCode    codes.Code
+		wantIndices []int
 	}{
-		{name: "first alternative", grants: []string{"apm/-/event:write"}},
-		{name: "second alternative", grants: []string{"streams/source:_default_/write"}},
-		{name: "both alternatives", grants: []string{"apm/-/event:write", "streams/source:_default_/write"}},
+		{name: "first alternative", grants: []string{"apm/-/event:write"}, wantIndices: []int{0}},
+		{name: "second alternative", grants: []string{"streams/source:_default_/write"}, wantIndices: []int{1}},
+		{name: "both alternatives", grants: []string{"apm/-/event:write", "streams/source:_default_/write"}, wantIndices: []int{0, 1}},
 		{name: "no alternative", grants: []string{"streams/source:other/write"}, wantCode: codes.PermissionDenied},
-		{name: "required and alternative", required: required, grants: []string{"base/*/use", "apm/-/event:write"}},
+		{name: "required and alternative", required: required, grants: []string{"base/*/use", "apm/-/event:write"}, wantIndices: []int{0}},
 		{name: "alternative without required", required: required, grants: []string{"apm/-/event:write"}, wantCode: codes.PermissionDenied},
 		{name: "required without alternative", required: required, grants: []string{"base/*/use"}, wantCode: codes.PermissionDenied},
 	} {
@@ -1460,11 +1461,53 @@ func TestAuthenticator_AnyOf(t *testing.T) {
 			config.ApplicationPrivileges = tc.required
 			config.AnyOf = apmOrDefaultSource()
 			authenticator := newTestAuthenticator(t, srv, config)
-			err := authenticateWithMetadata(authenticator, nil)
-			assert.Equal(t, tc.wantCode, status.Code(err))
+			headers := map[string][]string{
+				"Authorization": {"ApiKey " + base64.StdEncoding.EncodeToString([]byte("id:secret"))},
+			}
+
+			// Exercise the uncached result and then the cached result.
+			for range 2 {
+				ctx, err := authenticator.Authenticate(t.Context(), headers)
+				require.Equal(t, tc.wantCode, status.Code(err))
+				auth := client.FromContext(ctx).Auth
+				if tc.wantCode != codes.OK {
+					assert.Nil(t, auth)
+					continue
+				}
+				require.NotNil(t, auth)
+				assert.Contains(t, auth.GetAttributeNames(), MatchedPrivilegeSetIndicesAttribute)
+				assert.Equal(t, "id", auth.GetAttribute("api_key"))
+				indices, ok := auth.GetAttribute(MatchedPrivilegeSetIndicesAttribute).([]int)
+				require.True(t, ok)
+				require.Equal(t, tc.wantIndices, indices)
+
+				// Mutating the returned slice must leave the cached result intact.
+				indices[0] = -1
+			}
 			assert.Equal(t, 1, calls, "all privileges must be checked in a single request")
 		})
 	}
+}
+
+func TestAuthenticator_AnyOfMatchedIndicesWithSkippedAlternative(t *testing.T) {
+	var calls int
+	srv := newMockElasticsearch(t, newGrantingHasPrivilegesHandler(t, &calls, "apm/-/event:write"))
+	config := createDefaultConfig().(*Config)
+	config.AnyOf = apmOrDynamicSource()
+	config.AnyOf[0], config.AnyOf[1] = config.AnyOf[1], config.AnyOf[0]
+	config.Cache.KeyMetadata = []string{"X-Source-Id"}
+	authenticator := newTestAuthenticator(t, srv, config)
+
+	// Missing source metadata skips the first entry. Elasticsearch reports
+	// HasAllRequested based on the single APM check that it received.
+	ctx, err := authenticator.Authenticate(t.Context(), map[string][]string{
+		"Authorization": {"ApiKey " + base64.StdEncoding.EncodeToString([]byte("id:secret"))},
+	})
+	require.NoError(t, err)
+	auth := client.FromContext(ctx).Auth
+	require.NotNil(t, auth)
+	assert.Equal(t, []int{1}, auth.GetAttribute(MatchedPrivilegeSetIndicesAttribute))
+	assert.Equal(t, 1, calls)
 }
 
 func TestAuthenticator_AnyOfRequest(t *testing.T) {
