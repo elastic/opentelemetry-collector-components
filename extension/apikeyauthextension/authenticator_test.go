@@ -1513,14 +1513,61 @@ func TestAuthenticator_AnyOfMatchedIDsWithSkippedAlternative(t *testing.T) {
 
 	// Missing source metadata skips the first entry. Elasticsearch reports
 	// HasAllRequested based on the single APM check that it received.
-	ctx, err := authenticator.Authenticate(t.Context(), map[string][]string{
+	headers := map[string][]string{
 		"Authorization": {"ApiKey " + base64.StdEncoding.EncodeToString([]byte("id:secret"))},
-	})
-	require.NoError(t, err)
-	auth := client.FromContext(ctx).Auth
-	require.NotNil(t, auth)
-	assert.Equal(t, []string{"apm"}, auth.GetAttribute(MatchedPrivilegeSetIDsAttribute))
+	}
+	for range 2 {
+		ctx, err := authenticator.Authenticate(t.Context(), headers)
+		require.NoError(t, err)
+		auth := client.FromContext(ctx).Auth
+		require.NotNil(t, auth)
+		assert.Equal(t, []string{"apm"}, auth.GetAttribute(MatchedPrivilegeSetIDsAttribute))
+	}
 	assert.Equal(t, 1, calls)
+}
+
+func TestAuthenticator_AnyOfMatchedIDsCacheScopedBySource(t *testing.T) {
+	var calls int
+	srv := newMockElasticsearch(t, newGrantingHasPrivilegesHandler(t, &calls, "example/legacy:a/write", "example/scoped:b/write"))
+	config := createDefaultConfig().(*Config)
+	config.Cache.KeyMetadata = []string{"X-Source-Id"}
+	for _, id := range []string{"legacy", "scoped"} {
+		config.AnyOf = append(config.AnyOf, PrivilegeSetConfig{
+			ID: id,
+			ApplicationPrivileges: []ApplicationPrivilegesConfig{{
+				Application: "example",
+				Privileges:  []string{"write"},
+				DynamicResources: []DynamicResource{{
+					Metadata: "X-Source-Id",
+					Format:   id + ":%s",
+				}},
+			}},
+		})
+	}
+	authenticator := newTestAuthenticator(t, srv, config)
+	headers := map[string][]string{
+		"Authorization": {"ApiKey " + base64.StdEncoding.EncodeToString([]byte("id:secret"))},
+	}
+	for _, request := range []struct {
+		source    string
+		wantID    string
+		wantCalls int
+	}{
+		{source: "a", wantID: "legacy", wantCalls: 1},
+		{source: "b", wantID: "scoped", wantCalls: 2},
+		{source: "a", wantID: "legacy", wantCalls: 2},
+		{source: "b", wantID: "scoped", wantCalls: 2},
+	} {
+		ctx := client.NewContext(t.Context(), client.Info{
+			Metadata: client.NewMetadata(map[string][]string{"X-Source-Id": {request.source}}),
+		})
+		ctx, err := authenticator.Authenticate(ctx, headers)
+		require.NoError(t, err)
+		auth := client.FromContext(ctx).Auth
+		require.NotNil(t, auth)
+		assert.Equal(t, []string{request.wantID}, auth.GetAttribute(MatchedPrivilegeSetIDsAttribute), "source %q", request.source)
+		assert.Equal(t, request.wantCalls, calls, "source %q", request.source)
+	}
 }
 
 func TestAuthenticator_AnyOfRequest(t *testing.T) {

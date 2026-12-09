@@ -40,7 +40,7 @@ func TestConfigValidatePrivilegeSetIDs(t *testing.T) {
 		{name: "unique IDs", ids: []string{"apm", "legacy_source", "source_unrestricted2"}},
 		{name: "all IDs omitted", ids: []string{"", ""}},
 		{name: "duplicate ID", ids: []string{"apm", "legacy_source", "apm"}, want: `any_of::2::id: duplicate id "apm"`},
-		{name: "first ID omitted", ids: []string{"", "apm"}, want: "any_of::1::id: IDs must be set on all alternatives or omitted from all"},
+		{name: "first ID omitted", ids: []string{"", "apm"}, want: "any_of::0::id: IDs must be set on all alternatives or omitted from all"},
 		{name: "last ID omitted", ids: []string{"apm", ""}, want: "any_of::1::id: IDs must be set on all alternatives or omitted from all"},
 		{name: "uppercase ID", ids: []string{"APM"}, want: `any_of::0::id: "APM" must match [a-z0-9_]+`},
 		{name: "ID with trailing whitespace", ids: []string{"apm "}, want: `any_of::0::id: "apm " must match [a-z0-9_]+`},
