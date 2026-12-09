@@ -109,15 +109,15 @@ type cacheEntry struct {
 	data *authData
 }
 
-// MatchedPrivilegeSetIndicesAttribute is the client.AuthData attribute that
-// contains the zero-based indices of the granted any_of entries, in config order.
-// It is present on successful authentication when any_of is configured.
-const MatchedPrivilegeSetIndicesAttribute = "matched_privilege_set_indices"
+// MatchedPrivilegeSetIDsAttribute is the client.AuthData attribute that
+// contains the IDs of all granted any_of entries, in config order.
+// It is present on successful authentication when the alternatives have IDs.
+const MatchedPrivilegeSetIDsAttribute = "matched_privilege_set_ids"
 
 type authData struct {
-	username                   string
-	apiKeyID                   string
-	matchedPrivilegeSetIndices []int
+	username               string
+	apiKeyID               string
+	matchedPrivilegeSetIDs []string
 }
 
 func (a *authData) GetAttribute(name string) any {
@@ -126,11 +126,11 @@ func (a *authData) GetAttribute(name string) any {
 		return a.apiKeyID
 	case "username":
 		return a.username
-	case MatchedPrivilegeSetIndicesAttribute:
-		if len(a.matchedPrivilegeSetIndices) == 0 {
+	case MatchedPrivilegeSetIDsAttribute:
+		if len(a.matchedPrivilegeSetIDs) == 0 {
 			return nil
 		}
-		return slices.Clone(a.matchedPrivilegeSetIndices)
+		return slices.Clone(a.matchedPrivilegeSetIDs)
 	default:
 		return nil
 	}
@@ -138,8 +138,8 @@ func (a *authData) GetAttribute(name string) any {
 
 func (a *authData) GetAttributeNames() []string {
 	names := []string{"username", "api_key"}
-	if len(a.matchedPrivilegeSetIndices) != 0 {
-		names = append(names, MatchedPrivilegeSetIndicesAttribute)
+	if len(a.matchedPrivilegeSetIDs) != 0 {
+		names = append(names, MatchedPrivilegeSetIDsAttribute)
 	}
 	return names
 }
@@ -317,12 +317,12 @@ func (a *authenticator) checkPrivileges(ctx context.Context, authHeaderValue str
 	// costs no additional round trips. An alternative whose dynamic resources
 	// need missing metadata cannot be granted, so it is left out.
 	type privilegeAlternative struct {
-		index  int
+		id     string
 		checks []types.ApplicationPrivilegesCheck
 	}
 	alternatives := make([]privilegeAlternative, 0, len(a.config.AnyOf))
 	n := len(required)
-	for index, set := range a.config.AnyOf {
+	for _, set := range a.config.AnyOf {
 		checks, err := privilegeChecks(clientMetadata, set.ApplicationPrivileges)
 		if err != nil {
 			var metadataErr *metadataValidationError
@@ -331,7 +331,7 @@ func (a *authenticator) checkPrivileges(ctx context.Context, authHeaderValue str
 			}
 			return authData{}, false, err
 		}
-		alternatives = append(alternatives, privilegeAlternative{index: index, checks: checks})
+		alternatives = append(alternatives, privilegeAlternative{id: set.ID, checks: checks})
 		n += len(checks)
 	}
 	if len(a.config.AnyOf) != 0 && len(alternatives) == 0 {
@@ -378,10 +378,14 @@ func (a *authenticator) checkPrivileges(ctx context.Context, authHeaderValue str
 	// The aggregate flag covers only the alternatives sent to Elasticsearch.
 	for _, alternative := range alternatives {
 		if resp.HasAllRequested || allGranted(resp.Application, alternative.checks) {
-			data.matchedPrivilegeSetIndices = append(data.matchedPrivilegeSetIndices, alternative.index)
+			// Existing configurations without IDs only need the allow decision.
+			if alternative.id == "" {
+				return data, true, nil
+			}
+			data.matchedPrivilegeSetIDs = append(data.matchedPrivilegeSetIDs, alternative.id)
 		}
 	}
-	if len(data.matchedPrivilegeSetIndices) == 0 {
+	if len(data.matchedPrivilegeSetIDs) == 0 {
 		return authData{}, false, nil
 	}
 	return data, true, nil

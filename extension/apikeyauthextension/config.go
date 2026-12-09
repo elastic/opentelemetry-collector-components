@@ -20,6 +20,7 @@ package apikeyauthextension // import "github.com/elastic/opentelemetry-collecto
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -36,6 +37,8 @@ const (
 	// by default.
 	defaultScheme = "ApiKey"
 )
+
+var privilegeSetIDPattern = regexp.MustCompile(`^[a-z0-9_]+$`)
 
 var defaultElasticsearchRetryConfig = RetryConfig{
 	Enabled:         true,
@@ -65,7 +68,9 @@ type Config struct {
 	// AnyOf defines alternative sets of application privileges. When
 	// non-empty, an API Key is valid only if it has all ApplicationPrivileges
 	// and all privileges of at least one AnyOf entry. Every privilege is
-	// checked with a single _has_privileges request.
+	// checked with a single _has_privileges request. Set an ID on every
+	// entry to expose match attribution. Omit all IDs to keep existing
+	// any_of configurations compatible.
 	//
 	// An AnyOf entry whose dynamic resources need metadata the request does
 	// not have is not satisfied; the other entries are still checked. If no
@@ -156,6 +161,10 @@ type ApplicationPrivilegesConfig struct {
 
 // PrivilegeSetConfig defines one alternative set of application privileges.
 type PrivilegeSetConfig struct {
+	// ID identifies this alternative in the authentication result. It must
+	// be unique within the authenticator and match [a-z0-9_]+.
+	ID string `mapstructure:"id,omitempty"`
+
 	// ApplicationPrivileges holds the application privileges that must
 	// all be granted for this alternative to be satisfied.
 	ApplicationPrivileges []ApplicationPrivilegesConfig `mapstructure:"application_privileges"`
@@ -343,7 +352,21 @@ func (cfg *Config) Validate() error {
 	if err := validateDynamicResourceKeys("application_privileges", cfg.ApplicationPrivileges, keyMetadataSet); err != nil {
 		return err
 	}
+	seenIDs := make(map[string]struct{}, len(cfg.AnyOf))
 	for i, set := range cfg.AnyOf {
+		if (set.ID == "") != (cfg.AnyOf[0].ID == "") {
+			return fmt.Errorf("any_of::%d::id: IDs must be set on all alternatives or omitted from all", i)
+		}
+		if set.ID != "" {
+			if !privilegeSetIDPattern.MatchString(set.ID) {
+				return fmt.Errorf("any_of::%d::id: %q must match [a-z0-9_]+", i, set.ID)
+			}
+			if _, exists := seenIDs[set.ID]; exists {
+				return fmt.Errorf("any_of::%d::id: duplicate id %q", i, set.ID)
+			}
+			seenIDs[set.ID] = struct{}{}
+		}
+
 		path := fmt.Sprintf("any_of::%d::application_privileges", i)
 		if err := validateDynamicResourceKeys(path, set.ApplicationPrivileges, keyMetadataSet); err != nil {
 			return err

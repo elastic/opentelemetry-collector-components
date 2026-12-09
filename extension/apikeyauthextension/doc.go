@@ -20,10 +20,11 @@
 // Package apikeyauthextension authenticates API keys with Elasticsearch
 // application privileges.
 //
-// On successful authentication with any_of configured, the returned context's
-// client.AuthData exposes the matched_privilege_set_indices attribute as a
-// []int. It contains every matching entry's zero-based configuration index,
-// ordered as configured. Entries skipped for missing dynamic metadata are
-// omitted without changing the indices of other entries. The attribute and
-// the existing api_key ID are available on cache hits as well as misses.
+// Set an id on every any_of entry to expose the matched_privilege_set_ids
+// attribute in the returned context's client.AuthData. On successful
+// authentication, its []string value lists every matching ID in configuration
+// order. Missing dynamic metadata may cause an alternative to be skipped.
+// The attribute and the existing api_key ID are available on cache hits and
+// misses. Configurations that omit every ID continue to authorize requests
+// without exposing the attribute.
 package apikeyauthextension // import "github.com/elastic/opentelemetry-collector-components/extension/apikeyauthextension"

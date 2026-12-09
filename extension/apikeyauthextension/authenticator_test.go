@@ -1440,17 +1440,19 @@ func TestAuthenticator_AnyOf(t *testing.T) {
 		Resources:   []string{"*"},
 	}}
 	for _, tc := range []struct {
-		name        string
-		required    []ApplicationPrivilegesConfig
-		grants      []string
-		wantCode    codes.Code
-		wantIndices []int
+		name       string
+		required   []ApplicationPrivilegesConfig
+		grants     []string
+		wantCode   codes.Code
+		wantIDs    []string
+		withoutIDs bool
 	}{
-		{name: "first alternative", grants: []string{"apm/-/event:write"}, wantIndices: []int{0}},
-		{name: "second alternative", grants: []string{"streams/source:_default_/write"}, wantIndices: []int{1}},
-		{name: "both alternatives", grants: []string{"apm/-/event:write", "streams/source:_default_/write"}, wantIndices: []int{0, 1}},
+		{name: "first alternative", grants: []string{"apm/-/event:write"}, wantIDs: []string{"apm"}},
+		{name: "second alternative", grants: []string{"streams/source:_default_/write"}, wantIDs: []string{"default_source"}},
+		{name: "both alternatives", grants: []string{"apm/-/event:write", "streams/source:_default_/write"}, wantIDs: []string{"apm", "default_source"}},
+		{name: "existing config with no IDs", grants: []string{"apm/-/event:write"}, withoutIDs: true},
 		{name: "no alternative", grants: []string{"streams/source:other/write"}, wantCode: codes.PermissionDenied},
-		{name: "required and alternative", required: required, grants: []string{"base/*/use", "apm/-/event:write"}, wantIndices: []int{0}},
+		{name: "required and alternative", required: required, grants: []string{"base/*/use", "apm/-/event:write"}, wantIDs: []string{"apm"}},
 		{name: "alternative without required", required: required, grants: []string{"apm/-/event:write"}, wantCode: codes.PermissionDenied},
 		{name: "required without alternative", required: required, grants: []string{"base/*/use"}, wantCode: codes.PermissionDenied},
 	} {
@@ -1460,6 +1462,10 @@ func TestAuthenticator_AnyOf(t *testing.T) {
 			config := createDefaultConfig().(*Config)
 			config.ApplicationPrivileges = tc.required
 			config.AnyOf = apmOrDefaultSource()
+			if !tc.withoutIDs {
+				config.AnyOf[0].ID = "apm"
+				config.AnyOf[1].ID = "default_source"
+			}
 			authenticator := newTestAuthenticator(t, srv, config)
 			headers := map[string][]string{
 				"Authorization": {"ApiKey " + base64.StdEncoding.EncodeToString([]byte("id:secret"))},
@@ -1475,26 +1481,33 @@ func TestAuthenticator_AnyOf(t *testing.T) {
 					continue
 				}
 				require.NotNil(t, auth)
-				assert.Contains(t, auth.GetAttributeNames(), MatchedPrivilegeSetIndicesAttribute)
 				assert.Equal(t, "id", auth.GetAttribute("api_key"))
-				indices, ok := auth.GetAttribute(MatchedPrivilegeSetIndicesAttribute).([]int)
+				if tc.withoutIDs {
+					assert.NotContains(t, auth.GetAttributeNames(), MatchedPrivilegeSetIDsAttribute)
+					assert.Nil(t, auth.GetAttribute(MatchedPrivilegeSetIDsAttribute))
+					continue
+				}
+				assert.Contains(t, auth.GetAttributeNames(), MatchedPrivilegeSetIDsAttribute)
+				ids, ok := auth.GetAttribute(MatchedPrivilegeSetIDsAttribute).([]string)
 				require.True(t, ok)
-				require.Equal(t, tc.wantIndices, indices)
+				require.Equal(t, tc.wantIDs, ids)
 
 				// Mutating the returned slice must leave the cached result intact.
-				indices[0] = -1
+				ids[0] = "changed"
 			}
 			assert.Equal(t, 1, calls, "all privileges must be checked in a single request")
 		})
 	}
 }
 
-func TestAuthenticator_AnyOfMatchedIndicesWithSkippedAlternative(t *testing.T) {
+func TestAuthenticator_AnyOfMatchedIDsWithSkippedAlternative(t *testing.T) {
 	var calls int
 	srv := newMockElasticsearch(t, newGrantingHasPrivilegesHandler(t, &calls, "apm/-/event:write"))
 	config := createDefaultConfig().(*Config)
 	config.AnyOf = apmOrDynamicSource()
 	config.AnyOf[0], config.AnyOf[1] = config.AnyOf[1], config.AnyOf[0]
+	config.AnyOf[0].ID = "named_source"
+	config.AnyOf[1].ID = "apm"
 	config.Cache.KeyMetadata = []string{"X-Source-Id"}
 	authenticator := newTestAuthenticator(t, srv, config)
 
@@ -1506,7 +1519,7 @@ func TestAuthenticator_AnyOfMatchedIndicesWithSkippedAlternative(t *testing.T) {
 	require.NoError(t, err)
 	auth := client.FromContext(ctx).Auth
 	require.NotNil(t, auth)
-	assert.Equal(t, []int{1}, auth.GetAttribute(MatchedPrivilegeSetIndicesAttribute))
+	assert.Equal(t, []string{"apm"}, auth.GetAttribute(MatchedPrivilegeSetIDsAttribute))
 	assert.Equal(t, 1, calls)
 }
 
