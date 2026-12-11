@@ -32,18 +32,25 @@ import (
 	"github.com/prometheus/prometheus/discovery"
 	"github.com/prometheus/prometheus/discovery/kubernetes"
 	"github.com/prometheus/prometheus/discovery/targetgroup"
+	"go.opentelemetry.io/collector/config/configoptional"
 	"go.opentelemetry.io/collector/confmap"
+
+	"github.com/elastic/opentelemetry-collector-components/receiver/prometheusscrapereceiver/internal/targetallocator"
 )
 
 // Config defines configuration for the prometheusscrape receiver.
 type Config struct {
 	PrometheusConfig *PromConfig `mapstructure:"config"`
+
+	// TargetAllocator, when set, makes the receiver fetch its scrape jobs and targets from an OpenTelemetry
+	// target allocator. It is configured in the same way as in the upstream prometheus receiver.
+	TargetAllocator configoptional.Optional[targetallocator.Config] `mapstructure:"target_allocator"`
 }
 
 // Validate checks the receiver configuration is valid.
 func (cfg *Config) Validate() error {
-	if !cfg.PrometheusConfig.ContainsScrapeConfigs() {
-		return errors.New("no Prometheus scrape_configs or scrape_config_files set")
+	if !cfg.PrometheusConfig.ContainsScrapeConfigs() && !cfg.TargetAllocator.HasValue() {
+		return errors.New("no Prometheus scrape_configs, scrape_config_files or target_allocator set")
 	}
 	return nil
 }

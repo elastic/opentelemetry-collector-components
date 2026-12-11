@@ -59,3 +59,61 @@ prometheusscrape/empty:
   config: {}
 
 prometheusscrape/no_config: {}
+
+prometheusscrape/target_allocator_only:
+  target_allocator:
+    endpoint: http://localhost:8080
+    interval: 30s
+    collector_id: collector-1
+
+prometheusscrape/target_allocator_and_static:
+  config:
+    scrape_configs:
+      - job_name: static
+        static_configs:
+          - targets: ["localhost:9100"]
+  target_allocator:
+    endpoint: http://target-allocator:80
+    interval: 30s
+    collector_id: collector-1
+    http_sd_config:
+      refresh_interval: 60s
+    http_scrape_config:
+      follow_redirects: false
+
+prometheusscrape/target_allocator_no_collector_id:
+  target_allocator:
+    endpoint: http://localhost:8080
+    interval: 30s
+
+prometheusscrape/target_allocator_unresolved_collector_id:
+  target_allocator:
+    endpoint: http://localhost:8080
+    interval: 30s
+    collector_id: ${POD_NAME}
+
+prometheusscrape/target_allocator_bad_endpoint:
+  target_allocator:
+    endpoint: "not a url"
+    interval: 30s
+    collector_id: collector-1
+
+prometheusscrape/target_allocator_zero_interval:
+  target_allocator:
+    endpoint: http://localhost:8080
+    interval: 0s
+    collector_id: collector-1
+
+prometheusscrape/target_allocator_unsupported_feature:
+  target_allocator:
+    endpoint: http://localhost:8080
+    interval: 30s
+    collector_id: collector-1
+  config:
+    scrape_configs:
+      - job_name: static
+        static_configs:
+          - targets: ["localhost:9100"]
+    # Features this receiver doesn't support are still rejected when a target allocator is configured.
+    remote_write:
+      - url: http://localhost:1234/write
