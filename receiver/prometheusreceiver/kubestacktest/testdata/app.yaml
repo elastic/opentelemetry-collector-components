@@ -1,0 +1,46 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prom-example
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: prom-example}
+  template:
+    metadata:
+      labels: {app: prom-example}
+    spec:
+      containers:
+        - name: app
+          image: quay.io/brancz/prometheus-example-app:v0.5.0
+          ports:
+            - {name: web, containerPort: 8080}
+---
+# The target allocator discovers targets through PodMonitor/ServiceMonitor custom resources, as it does
+# for the Prometheus operator.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: prom-example
+  namespace: default
+  labels: {app: prom-example}
+spec:
+  selector:
+    matchLabels: {app: prom-example}
+  podMetricsEndpoints:
+    - port: web
+      interval: 5s
+---
+# The endpoint of the capture collector, which the remote write exporter of the passthrough collector sends to.
+apiVersion: v1
+kind: Service
+metadata:
+  name: capture
+  namespace: default
+spec:
+  selector:
+    app.kubernetes.io/instance: default.ks-capture
+    app.kubernetes.io/managed-by: opentelemetry-operator
+  ports:
+    - {name: remote-write, port: 19291, targetPort: 19291}
