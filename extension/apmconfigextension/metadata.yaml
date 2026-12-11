@@ -1,4 +1,5 @@
 type: apmconfig
+github_project: elastic/opentelemetry-collector-components
 
 status:
   class: extension

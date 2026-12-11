@@ -1,5 +1,6 @@
 type: partitioning
 scope_name: github.com/elastic/opentelemetry-collector-components/processor/partitioningprocessor
+github_project: elastic/opentelemetry-collector-components
 
 status:
   class: processor

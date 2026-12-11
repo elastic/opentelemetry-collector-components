@@ -22,6 +22,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: .go-version
+          check-latest: true
           cache: false
       - name: Cache Go
         id: go-cache
@@ -54,6 +55,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: .go-version
+          check-latest: true
           cache: false
       - name: Cache Go
         id: go-cache
@@ -108,6 +110,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: .go-version
+          check-latest: true
           cache: false
       - name: Cache Go
         id: go-cache
@@ -131,6 +134,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: .go-version
+          check-latest: true
           cache: false
       - name: Cache Go
         id: go-cache
@@ -179,6 +183,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: .go-version
+          check-latest: true
           cache: false
       - name: Cache Go
         id: go-cache
@@ -241,6 +246,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: .go-version
+          check-latest: true
           cache: false
       - name: Cache Go
         id: go-cache

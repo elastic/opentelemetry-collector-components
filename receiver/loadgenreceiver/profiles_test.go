@@ -69,7 +69,7 @@ func TestProfilesGenerator_doneCh(t *testing.T) {
 }
 
 func TestProfilesGenerator_MaxBufferSizeAttr(t *testing.T) {
-	dummyData := `{"resourceProfiles":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"my.service"}}]},"scopeProfiles":[{"scope":{},"profiles":[{"sampleType":{},"samples":[{"values":["4"]}],"timeUnixNano":"1727784000000000000","durationNano":"1000000000","periodType":{},"profileId":"0102030405060708090a0b0c0d0e0f10"}]}]}],"dictionary":{}}`
+	dummyData := `{"resourceProfiles":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"my.service"}}]},"scopeProfiles":[{"scope":{},"profiles":[{"sampleType":{},"samples":[{"values":["4"]}],"timeUnixNano":"1727784000000000000","durationNano":"1000000000","periodType":{},"profileId":"0102030405060708090a0b0c0d0e0f10"}]}]}],"dictionary":{"mappingTable":[{}],"locationTable":[{}],"functionTable":[{}],"linkTable":[{}],"stringTable":[""],"attributeTable":[{}],"stackTable":[{}]}}`
 	for _, maxBufferSize := range []int{0, 10} {
 		t.Run(fmt.Sprintf("max_buffer_size=%d", maxBufferSize), func(t *testing.T) {
 			dir := t.TempDir()
