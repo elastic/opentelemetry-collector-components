@@ -21,11 +21,15 @@ import (
 	"context"
 	"fmt"
 
+	promconfig "github.com/prometheus/prometheus/config"
 	"go.opentelemetry.io/collector/component"
+	"go.opentelemetry.io/collector/config/confighttp"
+	"go.opentelemetry.io/collector/config/configoptional"
 	"go.opentelemetry.io/collector/consumer"
 	"go.opentelemetry.io/collector/receiver"
 
 	"github.com/elastic/opentelemetry-collector-components/receiver/prometheusscrapereceiver/internal/metadata"
+	"github.com/elastic/opentelemetry-collector-components/receiver/prometheusscrapereceiver/internal/targetallocator"
 )
 
 // NewFactory creates a new prometheusscrape receiver factory.
@@ -38,7 +42,17 @@ func NewFactory() receiver.Factory {
 }
 
 func createDefaultConfig() component.Config {
-	return &Config{}
+	return &Config{
+		// A default Prometheus configuration lets the receiver run with only a target_allocator set, as the
+		// scrape jobs are then provided by the target allocator.
+		PrometheusConfig: &PromConfig{
+			GlobalConfig: promconfig.DefaultGlobalConfig,
+		},
+		// The target allocator is only enabled when it is present in the configuration.
+		TargetAllocator: configoptional.Default(targetallocator.Config{
+			ClientConfig: confighttp.NewDefaultClientConfig(),
+		}),
+	}
 }
 
 func createMetricsReceiver(
