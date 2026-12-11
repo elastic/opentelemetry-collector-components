@@ -20,6 +20,7 @@ package prometheusscrapereceiver
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/discovery"
@@ -81,6 +82,42 @@ func TestConfigNativeHistogramsAllowed(t *testing.T) {
 	assert.True(t, cfg.PrometheusConfig.ScrapeConfigs[0].ScrapeNativeHistogramsEnabled())
 }
 
+func TestConfigTargetAllocatorOnly(t *testing.T) {
+	cfg, err := loadConfig(t, "target_allocator_only")
+	require.NoError(t, err)
+
+	// The scrape jobs come from the target allocator, so none is needed in the configuration.
+	assert.False(t, cfg.PrometheusConfig.ContainsScrapeConfigs())
+	require.True(t, cfg.TargetAllocator.HasValue())
+	ta := cfg.TargetAllocator.Get()
+	assert.Equal(t, "http://localhost:8080", ta.ClientConfig.Endpoint)
+	assert.Equal(t, 30*time.Second, ta.Interval)
+	assert.Equal(t, "collector-1", ta.CollectorID)
+	assert.Nil(t, ta.HTTPSDConfig)
+	assert.Nil(t, ta.HTTPScrapeConfig)
+	require.NoError(t, cfg.PrometheusConfig.Reload())
+}
+
+func TestConfigTargetAllocatorAndStaticJobs(t *testing.T) {
+	cfg, err := loadConfig(t, "target_allocator_and_static")
+	require.NoError(t, err)
+
+	require.Len(t, cfg.PrometheusConfig.ScrapeConfigs, 1)
+	require.True(t, cfg.TargetAllocator.HasValue())
+	ta := cfg.TargetAllocator.Get()
+	assert.Equal(t, "http://target-allocator:80", ta.ClientConfig.Endpoint)
+	require.NotNil(t, ta.HTTPSDConfig)
+	assert.Equal(t, 60*time.Second, time.Duration(ta.HTTPSDConfig.RefreshInterval))
+	require.NotNil(t, ta.HTTPScrapeConfig)
+	assert.False(t, ta.HTTPScrapeConfig.FollowRedirects)
+}
+
+func TestConfigTargetAllocatorNotSetByDefault(t *testing.T) {
+	cfg, err := loadConfig(t, "")
+	require.NoError(t, err)
+	assert.False(t, cfg.TargetAllocator.HasValue())
+}
+
 func TestConfigInvalid(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -92,6 +129,11 @@ func TestConfigInvalid(t *testing.T) {
 		{"missing_ca_file", "error checking CA file"},
 		{"empty", "no Prometheus scrape_configs"},
 		{"no_config", ""},
+		{"target_allocator_no_collector_id", "CollectorID is not a valid ID"},
+		{"target_allocator_unresolved_collector_id", "CollectorID is not a valid ID"},
+		{"target_allocator_bad_endpoint", "TargetAllocator endpoint is not valid"},
+		{"target_allocator_zero_interval", "interval must be a positive duration"},
+		{"target_allocator_unsupported_feature", "remote_write"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

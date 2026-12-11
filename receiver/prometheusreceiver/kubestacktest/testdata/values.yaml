@@ -1,0 +1,74 @@
+# Mirrors the structure of the EDOT kube-stack values: the operator with the target allocator enabled.
+opentelemetry-operator:
+  admissionWebhooks:
+    certManager:
+      enabled: false
+    autoGenerateCert:
+      enabled: true
+      recreate: true
+crds:
+  installOtel: true
+  installPrometheus: true # PodMonitor/ServiceMonitor CRDs, read by the target allocator
+defaultCRConfig:
+  image:
+    repository: prometheus-wrapper-e2e
+    tag: test
+  targetAllocator:
+    enabled: true
+    prometheusCR:
+      enabled: true
+      podMonitorSelector: {}
+      serviceMonitorSelector: {}
+    allocationStrategy: consistent-hashing
+clusterRole:
+  rules: []
+collectors:
+  daemon:
+    enabled: false
+  cluster:
+    enabled: false
+  # Receiver "prometheus" of the wrapper, in upstream mode (default).
+  upstream:
+    suffix: upstream
+    enabled: true
+    mode: statefulset
+    replicas: 1
+    env:
+      - name: POD_NAME
+        valueFrom: {fieldRef: {fieldPath: metadata.name}}
+    config:
+      receivers:
+        prometheus:
+          config:
+            scrape_configs: []
+      exporters:
+        debug:
+          verbosity: detailed
+      service:
+        pipelines:
+          metrics:
+            receivers: [prometheus]
+            exporters: [debug]
+  # Same, with passthrough: true.
+  passthrough:
+    suffix: passthrough
+    enabled: true
+    mode: statefulset
+    replicas: 1
+    env:
+      - name: POD_NAME
+        valueFrom: {fieldRef: {fieldPath: metadata.name}}
+    config:
+      receivers:
+        prometheus:
+          passthrough: true
+          config:
+            scrape_configs: []
+      exporters:
+        debug:
+          verbosity: detailed
+      service:
+        pipelines:
+          metrics:
+            receivers: [prometheus]
+            exporters: [debug]
