@@ -17,4 +17,14 @@
 
 //go:generate mdatagen metadata.yaml
 
+// Package apikeyauthextension authenticates API keys with Elasticsearch
+// application privileges.
+//
+// Set an id on every any_of entry to expose the matched_privilege_set_ids
+// attribute in the returned context's client.AuthData. On successful
+// authentication, its []string value lists every matching ID in configuration
+// order. Missing dynamic metadata may cause an alternative to be skipped.
+// The attribute and the existing api_key ID are available on cache hits and
+// misses. Configurations that omit every ID continue to authorize requests
+// without exposing the attribute.
 package apikeyauthextension // import "github.com/elastic/opentelemetry-collector-components/extension/apikeyauthextension"
