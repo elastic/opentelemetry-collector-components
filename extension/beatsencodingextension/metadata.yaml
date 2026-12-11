@@ -1,5 +1,6 @@
 type: beats_encoding
 scope_name: github.com/elastic/opentelemetry-collector-components/extension/beatsencodingextension
+github_project: elastic/opentelemetry-collector-components
 
 status:
   class: extension

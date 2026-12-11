@@ -1,5 +1,6 @@
 type: ratelimit
 scope_name: github.com/elastic/opentelemetry-collector-components/processor/ratelimitprocessor
+github_project: elastic/opentelemetry-collector-components
 
 status:
   class: processor

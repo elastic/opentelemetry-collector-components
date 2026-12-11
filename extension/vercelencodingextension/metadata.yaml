@@ -1,5 +1,6 @@
 type: vercel_encoding
 scope_name: otelcol/vercel_encoding
+github_project: elastic/opentelemetry-collector-components
 
 status:
   class: extension
