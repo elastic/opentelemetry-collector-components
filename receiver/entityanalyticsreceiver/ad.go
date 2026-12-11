@@ -42,19 +42,20 @@ func adProvider(cfg *confmap.Conf) (entcollect.Provider, error) {
 		// adLocalConf mirrors ecad.Config with mapstructure tags for confmap.Conf
 		// Unmarshal. If ecad.Config gains a new field, add it here too.
 		type adLocalConf struct {
-			URL                configopaque.String     `mapstructure:"ad_url"`
-			BaseDN             configopaque.String     `mapstructure:"ad_base_dn"`
-			User               configopaque.String     `mapstructure:"ad_user"`
-			Password           configopaque.String     `mapstructure:"ad_password"`
-			Dataset            string                  `mapstructure:"dataset"`
-			UserQuery          string                  `mapstructure:"user_query"`
-			DeviceQuery        string                  `mapstructure:"device_query"`
-			IncludeEmptyGroups bool                    `mapstructure:"include_empty_groups"`
-			UserAttrs          []string                `mapstructure:"user_attributes"`
-			GrpAttrs           []string                `mapstructure:"group_attributes"`
-			PagingSize         uint32                  `mapstructure:"ad_paging_size"`
-			IDSetShards        int                     `mapstructure:"idset_shards"`
-			TLS                *configtls.ClientConfig `mapstructure:"tls"`
+			URL                     configopaque.String     `mapstructure:"ad_url"`
+			BaseDN                  configopaque.String     `mapstructure:"ad_base_dn"`
+			User                    configopaque.String     `mapstructure:"ad_user"`
+			Password                configopaque.String     `mapstructure:"ad_password"`
+			Dataset                 string                  `mapstructure:"dataset"`
+			UserQuery               string                  `mapstructure:"user_query"`
+			DeviceQuery             string                  `mapstructure:"device_query"`
+			IncludeEmptyGroups      bool                    `mapstructure:"include_empty_groups"`
+			UserAttrs               []string                `mapstructure:"user_attributes"`
+			GrpAttrs                []string                `mapstructure:"group_attributes"`
+			PreserveGroupMemberList bool                    `mapstructure:"preserve_group_member_list"`
+			PagingSize              uint32                  `mapstructure:"ad_paging_size"`
+			IDSetShards             int                     `mapstructure:"idset_shards"`
+			TLS                     *configtls.ClientConfig `mapstructure:"tls"`
 		}
 
 		lc := adLocalConf{
@@ -76,6 +77,7 @@ func adProvider(cfg *confmap.Conf) (entcollect.Provider, error) {
 		ec.IncludeEmptyGroups = lc.IncludeEmptyGroups
 		ec.UserAttrs = lc.UserAttrs
 		ec.GrpAttrs = lc.GrpAttrs
+		ec.PreserveGroupMemberList = lc.PreserveGroupMemberList
 		ec.PagingSize = lc.PagingSize
 		ec.IDSetShards = lc.IDSetShards
 
@@ -114,6 +116,13 @@ func adProvider(cfg *confmap.Conf) (entcollect.Provider, error) {
 				return nil, fmt.Errorf("activedirectory: parse AD_INCLUDE_EMPTY_GROUPS: %w", err)
 			}
 			ec.IncludeEmptyGroups = b
+		}
+		if v := os.Getenv("AD_PRESERVE_GROUP_MEMBER_LIST"); v != "" {
+			b, err := strconv.ParseBool(v)
+			if err != nil {
+				return nil, fmt.Errorf("activedirectory: parse AD_PRESERVE_GROUP_MEMBER_LIST: %w", err)
+			}
+			ec.PreserveGroupMemberList = b
 		}
 		if v := os.Getenv("AD_TLS_SKIP_VERIFY"); v != "" {
 			skip, err := strconv.ParseBool(v)
