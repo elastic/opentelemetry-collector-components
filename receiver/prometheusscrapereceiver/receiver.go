@@ -36,6 +36,8 @@ import (
 	"go.opentelemetry.io/collector/receiver/receiverhelper"
 	"go.uber.org/zap"
 	"go.uber.org/zap/exp/zapslog"
+
+	"github.com/elastic/opentelemetry-collector-components/receiver/prometheusscrapereceiver/internal/targetallocator"
 )
 
 type prometheusScrapeReceiver struct {
@@ -43,6 +45,13 @@ type prometheusScrapeReceiver struct {
 	cfg      *Config
 	consumer consumer.Metrics
 	obsrecv  *receiverhelper.ObsReport
+
+	// promCfg is a copy of the configured Prometheus configuration. It is the one applied to the scrape and
+	// discovery managers, as the target allocator manager adds its jobs to it.
+	promCfg *promconfig.Config
+	// taManager applies the Prometheus configuration to the managers and, when a target allocator
+	// is configured, keeps the scrape jobs in sync with it.
+	taManager *targetallocator.Manager
 
 	cancel            context.CancelFunc
 	wg                sync.WaitGroup
@@ -63,16 +72,26 @@ func newReceiver(set receiver.Settings, cfg *Config, next consumer.Metrics) (*pr
 	if err != nil {
 		return nil, fmt.Errorf("failed to create obsreport: %w", err)
 	}
-	return &prometheusScrapeReceiver{settings: set, cfg: cfg, consumer: next, obsrecv: obsrecv}, nil
+	// The target allocator replaces the scrape configs of the Prometheus configuration it works on,
+	// so it gets a copy to leave the configuration of the receiver as it was configured.
+	promCfg := promconfig.Config(*cfg.PrometheusConfig)
+	return &prometheusScrapeReceiver{
+		settings:  set,
+		cfg:       cfg,
+		consumer:  next,
+		obsrecv:   obsrecv,
+		promCfg:   &promCfg,
+		taManager: targetallocator.NewManager(set, cfg.TargetAllocator.Get(), &promCfg),
+	}, nil
 }
 
 // Start implements component.Component.
-func (r *prometheusScrapeReceiver) Start(_ context.Context, host component.Host) error {
+func (r *prometheusScrapeReceiver) Start(startCtx context.Context, host component.Host) error {
 	// The managers outlive the Start context.
 	ctx, cancel := context.WithCancel(context.Background())
 	r.cancel = cancel
 
-	if err := r.initPrometheusComponents(ctx, host); err != nil {
+	if err := r.initPrometheusComponents(ctx, startCtx, host); err != nil {
 		cancel()
 		r.settings.Logger.Error("Failed to initialize Prometheus components", zap.Error(err))
 		return err
@@ -80,9 +99,11 @@ func (r *prometheusScrapeReceiver) Start(_ context.Context, host component.Host)
 	return nil
 }
 
-func (r *prometheusScrapeReceiver) initPrometheusComponents(ctx context.Context, host component.Host) error {
+// initPrometheusComponents creates and starts the discovery and scrape managers. ctx is the context of the
+// managers, startCtx is the context of Start, which bounds the initial synchronization with the target allocator.
+func (r *prometheusScrapeReceiver) initPrometheusComponents(ctx, startCtx context.Context, host component.Host) error {
 	logger := slog.New(zapslog.NewHandler(r.settings.Logger.Core()))
-	promCfg := (*promconfig.Config)(r.cfg.PrometheusConfig)
+	promCfg := r.promCfg
 
 	registry := prometheus.NewRegistry()
 	registerer := prometheus.WrapRegistererWith(prometheus.Labels{"receiver": r.settings.ID.String()}, registry)
@@ -120,19 +141,9 @@ func (r *prometheusScrapeReceiver) initPrometheusComponents(ctx context.Context,
 		r.scrapeManager.UnregisterMetrics()
 	}
 
-	scrapeConfigs, err := promCfg.GetScrapeConfigs()
-	if err != nil {
-		return fmt.Errorf("could not get scrape configs: %w", err)
-	}
-	if err := r.scrapeManager.ApplyConfig(promCfg); err != nil {
-		return err
-	}
-	discoveryCfg := make(map[string]discovery.Configs, len(scrapeConfigs))
-	for _, sc := range scrapeConfigs {
-		discoveryCfg[sc.JobName] = sc.ServiceDiscoveryConfigs
-		r.settings.Logger.Info("Scrape job added", zap.String("jobName", sc.JobName))
-	}
-	if err := r.discoveryManager.ApplyConfig(discoveryCfg); err != nil {
+	// Applies the configured scrape jobs and, when a target allocator is configured, also the ones it provides.
+	// The latter blocks until the target allocator has been reached for the first time or startCtx is done.
+	if err := r.taManager.Start(startCtx, host, r.scrapeManager, r.discoveryManager); err != nil {
 		return err
 	}
 
@@ -161,6 +172,8 @@ func (r *prometheusScrapeReceiver) Shutdown(context.Context) error {
 	if r.cancel != nil {
 		r.cancel()
 	}
+	// Stop the synchronization with the target allocator first, so that it doesn't update the managers being stopped.
+	r.taManager.Shutdown()
 	if r.scrapeManager != nil {
 		r.scrapeManager.Stop()
 	}
