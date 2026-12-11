@@ -11,7 +11,7 @@ require (
 	github.com/open-telemetry/opentelemetry-collector-contrib/exporter/elasticsearchexporter v0.167.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/exporter/prometheusremotewriteexporter v0.166.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/extension/pprofextension v0.167.0
-	github.com/open-telemetry/opentelemetry-collector-contrib/processor/transformprocessor v0.166.0
+	github.com/open-telemetry/opentelemetry-collector-contrib/processor/transformprocessor v1.6.0
 	github.com/prometheus/client_model v0.6.3
 	github.com/prometheus/common v0.74.0
 	github.com/stretchr/testify v1.12.1
@@ -43,9 +43,9 @@ require (
 )
 
 require (
-	github.com/open-telemetry/opentelemetry-collector-contrib/pkg/expohisto v0.166.0 // indirect
-	github.com/open-telemetry/opentelemetry-collector-contrib/pkg/ottl/contexts/xprofile v0.166.0 // indirect
-	github.com/open-telemetry/opentelemetry-collector-contrib/pkg/ottl/xottl v0.166.0 // indirect
+	github.com/open-telemetry/opentelemetry-collector-contrib/pkg/expohisto v0.167.0 // indirect
+	github.com/open-telemetry/opentelemetry-collector-contrib/pkg/ottl/contexts/xprofile v0.167.0 // indirect
+	github.com/open-telemetry/opentelemetry-collector-contrib/pkg/ottl/xottl v0.167.0 // indirect
 	go.opentelemetry.io/collector/internal/statusutil v0.167.0 // indirect
 	go.opentelemetry.io/contrib/detectors/aws/ec2/v2 v2.7.0 // indirect
 )
@@ -142,8 +142,8 @@ require (
 	github.com/mwitkow/go-conntrack v0.0.0-20190716064945-2f068394615f // indirect
 	github.com/open-telemetry/opentelemetry-collector-contrib/internal/common v0.167.0 // indirect
 	github.com/open-telemetry/opentelemetry-collector-contrib/internal/coreinternal v0.167.0 // indirect
-	github.com/open-telemetry/opentelemetry-collector-contrib/internal/filter v0.166.0 // indirect
-	github.com/open-telemetry/opentelemetry-collector-contrib/internal/pdatautil v0.166.0 // indirect
+	github.com/open-telemetry/opentelemetry-collector-contrib/internal/filter v0.167.0 // indirect
+	github.com/open-telemetry/opentelemetry-collector-contrib/internal/pdatautil v0.167.0 // indirect
 	github.com/open-telemetry/opentelemetry-collector-contrib/pkg/ottl v1.6.0 // indirect
 	github.com/open-telemetry/opentelemetry-collector-contrib/pkg/resourcetotelemetry v0.167.0 // indirect
 	github.com/open-telemetry/opentelemetry-collector-contrib/pkg/translator/prometheus v0.167.0 // indirect
@@ -217,7 +217,7 @@ require (
 	go.opentelemetry.io/collector/pipeline v1.73.0 // indirect
 	go.opentelemetry.io/collector/pipeline/xpipeline v0.167.0 // indirect
 	go.opentelemetry.io/collector/processor/processorhelper v0.167.0 // indirect
-	go.opentelemetry.io/collector/processor/processorhelper/xprocessorhelper v0.166.0 // indirect
+	go.opentelemetry.io/collector/processor/processorhelper/xprocessorhelper v0.167.0 // indirect
 	go.opentelemetry.io/collector/processor/processortest v0.167.0 // indirect
 	go.opentelemetry.io/collector/processor/xprocessor v0.167.0 // indirect
 	go.opentelemetry.io/collector/receiver/receiverhelper v0.167.0 // indirect

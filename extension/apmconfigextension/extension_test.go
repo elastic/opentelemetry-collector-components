@@ -66,8 +66,8 @@ func TestShutdownCancelsThenWaitsForClientStop(t *testing.T) {
 		t.Fatal("Shutdown did not call the client stop function")
 	}
 	select {
-	case <-shutdownErr:
-		t.Fatal("Shutdown returned before the client stop function finished")
+	case err := <-shutdownErr:
+		t.Fatalf("Shutdown returned before the client stop function finished: %v", err)
 	case <-time.After(50 * time.Millisecond):
 	}
 
