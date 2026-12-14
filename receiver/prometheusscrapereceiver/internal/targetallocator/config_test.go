@@ -33,7 +33,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/component/componenttest"
-	"go.opentelemetry.io/collector/config/configopaque"
 	"go.opentelemetry.io/collector/config/configtls"
 	"go.opentelemetry.io/collector/confmap"
 	"go.opentelemetry.io/collector/confmap/confmaptest"
@@ -491,33 +490,6 @@ func TestConfigureSDHTTPClientConfigFromTA_Errors(t *testing.T) {
 		setupConfig   func() *Config
 		errorContains string
 	}{
-		{
-			name: "invalid base64 in CAPem",
-			setupConfig: func() *Config {
-				cfg := &Config{}
-				cfg.ClientConfig.TLS.CAPem = configopaque.String("not-valid-base64!@#$%")
-				return cfg
-			},
-			errorContains: "failed to decode CA",
-		},
-		{
-			name: "invalid base64 in CertPem",
-			setupConfig: func() *Config {
-				cfg := &Config{}
-				cfg.ClientConfig.TLS.CertPem = configopaque.String("not-valid-base64!@#$%")
-				return cfg
-			},
-			errorContains: "failed to decode Cert",
-		},
-		{
-			name: "invalid base64 in KeyPem",
-			setupConfig: func() *Config {
-				cfg := &Config{}
-				cfg.ClientConfig.TLS.KeyPem = configopaque.String("not-valid-base64!@#$%")
-				return cfg
-			},
-			errorContains: "failed to decode Key",
-		},
 		{
 			name: "invalid TLS MinVersion",
 			setupConfig: func() *Config {

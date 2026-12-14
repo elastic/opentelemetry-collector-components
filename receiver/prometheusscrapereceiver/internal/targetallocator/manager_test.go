@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	commonconfig "github.com/prometheus/common/config"
 	"github.com/prometheus/common/promslog"
 	promconfig "github.com/prometheus/prometheus/config"
 	"github.com/prometheus/prometheus/discovery"
@@ -179,7 +180,7 @@ func TestGetScrapeConfigsResponse_InvalidURL(t *testing.T) {
 	httpClient := &http.Client{}
 	invalidURL := "://invalid-url"
 
-	_, err := getScrapeConfigsResponse(httpClient, invalidURL)
+	_, err := getScrapeConfigsResponse(t.Context(), httpClient, invalidURL)
 	assert.Error(t, err)
 }
 
@@ -192,9 +193,9 @@ func TestGetScrapeConfigsResponse_HTTPError(t *testing.T) {
 
 	httpClient := &http.Client{}
 
-	config, err := getScrapeConfigsResponse(httpClient, server.URL)
-	// This should succeed in reading the response but return empty config
-	assert.NoError(t, err)
+	config, err := getScrapeConfigsResponse(t.Context(), httpClient, server.URL)
+	// An unsuccessful status must not be treated as an empty job list.
+	assert.Error(t, err)
 	assert.Empty(t, config)
 }
 
@@ -208,7 +209,7 @@ func TestGetScrapeConfigsResponse_InvalidYAML(t *testing.T) {
 
 	httpClient := &http.Client{}
 
-	_, err := getScrapeConfigsResponse(httpClient, server.URL)
+	_, err := getScrapeConfigsResponse(t.Context(), httpClient, server.URL)
 	assert.Error(t, err)
 }
 
@@ -290,7 +291,7 @@ nhcb:
 	manager.scrapeManager, manager.discoveryManager = newTestManagers(t)
 
 	// The job that can't be supported is skipped, without failing the synchronization of the others.
-	_, err = manager.sync(0, server.Client())
+	_, err = manager.sync(t.Context(), 0, server.Client())
 	require.NoError(t, err)
 
 	require.Len(t, promCfg.ScrapeConfigs, 1)
@@ -337,21 +338,42 @@ scrape_configs:
 		return names
 	}
 
-	hash, err := manager.sync(0, server.Client())
+	hash, err := manager.sync(t.Context(), 0, server.Client())
 	require.NoError(t, err)
 	assert.Equal(t, []string{"static-job", "job-a"}, jobNames())
 
 	// The jobs of the previous response are replaced, not accumulated, and the configured ones stay.
-	_, err = manager.sync(hash, server.Client())
+	_, err = manager.sync(t.Context(), hash, server.Client())
 	require.NoError(t, err)
 	assert.Equal(t, []string{"static-job", "job-b"}, jobNames())
 	assert.Equal(t, int64(2), manager.configUpdateCount.Load())
 
 	// An unchanged response doesn't update the configuration again.
-	hash, err = manager.sync(0, server.Client()) // third call returns job-b again
+	hash, err = manager.sync(t.Context(), 0, server.Client()) // third call returns job-b again
 	require.NoError(t, err)
 	before := manager.configUpdateCount.Load()
-	_, err = manager.sync(hash, server.Client())
+	_, err = manager.sync(t.Context(), hash, server.Client())
 	require.NoError(t, err)
 	assert.Equal(t, before, manager.configUpdateCount.Load())
+}
+
+func TestGetScrapeConfigHash_SecretRotation(t *testing.T) {
+	mk := func(password string) map[string]*promconfig.ScrapeConfig {
+		return map[string]*promconfig.ScrapeConfig{
+			"job": {
+				JobName: "job",
+				HTTPClientConfig: commonconfig.HTTPClientConfig{
+					BasicAuth: &commonconfig.BasicAuth{Username: "u", Password: commonconfig.Secret(password)},
+				},
+			},
+		}
+	}
+	h1, err := getScrapeConfigHash(mk("a"))
+	require.NoError(t, err)
+	h2, err := getScrapeConfigHash(mk("b"))
+	require.NoError(t, err)
+	h3, err := getScrapeConfigHash(mk("a"))
+	require.NoError(t, err)
+	assert.NotEqual(t, h1, h2)
+	assert.Equal(t, h1, h3)
 }

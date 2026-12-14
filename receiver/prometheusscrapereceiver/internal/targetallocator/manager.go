@@ -33,6 +33,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -63,6 +64,10 @@ type Manager struct {
 	discoveryManager     *discovery.Manager
 	wg                   sync.WaitGroup
 
+	// shutdownCtx is cancelled on Shutdown, to abort in-flight periodic requests to the target allocator.
+	shutdownCtx    context.Context
+	cancelShutdown context.CancelFunc
+
 	// configUpdateCount tracks how many times the config has changed, for
 	// testing.
 	configUpdateCount *atomic.Int64
@@ -71,7 +76,10 @@ type Manager struct {
 }
 
 func NewManager(set receiver.Settings, cfg *Config, promCfg *promconfig.Config) *Manager {
+	shutdownCtx, cancelShutdown := context.WithCancel(context.Background())
 	return &Manager{
+		shutdownCtx:          shutdownCtx,
+		cancelShutdown:       cancelShutdown,
 		shutdown:             make(chan struct{}),
 		settings:             set,
 		cfg:                  cfg,
@@ -102,7 +110,7 @@ func (m *Manager) Start(ctx context.Context, host component.Host, sm *scrape.Man
 	m.settings.Logger.Info("Starting target allocator discovery")
 
 	operation := func() (uint64, error) {
-		savedHash, opErr := m.sync(uint64(0), httpClient)
+		savedHash, opErr := m.sync(ctx, uint64(0), httpClient)
 		if opErr != nil {
 			if errors.Is(opErr, syscall.ECONNREFUSED) {
 				return 0, backoff.RetryAfter(time.Second, opErr)
@@ -121,7 +129,7 @@ func (m *Manager) Start(ctx context.Context, host component.Host, sm *scrape.Man
 		for {
 			select {
 			case <-targetAllocatorIntervalTicker.C:
-				hash, newErr := m.sync(savedHash, httpClient)
+				hash, newErr := m.sync(m.shutdownCtx, savedHash, httpClient)
 				if newErr != nil {
 					m.settings.Logger.Error(newErr.Error())
 					continue
@@ -140,15 +148,18 @@ func (m *Manager) Start(ctx context.Context, host component.Host, sm *scrape.Man
 // Shutdown stops the periodic synchronization with the target allocator and waits for it to finish.
 // It is safe to call it more than once, and without having called Start.
 func (m *Manager) Shutdown() {
-	m.shutdownOnce.Do(func() { close(m.shutdown) })
+	m.shutdownOnce.Do(func() {
+		close(m.shutdown)
+		m.cancelShutdown()
+	})
 	m.wg.Wait()
 }
 
 // sync requests the jobs from the target allocator and updates the scrape and discovery managers, if the response does not
 // match the provided compareHash. The statically configured scrape configs are kept next to the retrieved jobs.
-func (m *Manager) sync(compareHash uint64, httpClient *http.Client) (uint64, error) {
+func (m *Manager) sync(ctx context.Context, compareHash uint64, httpClient *http.Client) (uint64, error) {
 	m.settings.Logger.Debug("Syncing target allocator jobs")
-	scrapeConfigsResponse, err := getScrapeConfigsResponse(httpClient, m.cfg.ClientConfig.Endpoint)
+	scrapeConfigsResponse, err := getScrapeConfigsResponse(ctx, httpClient, m.cfg.ClientConfig.Endpoint)
 	if err != nil {
 		m.settings.Logger.Error("Failed to retrieve job list", zap.Error(err))
 		return 0, err
@@ -173,11 +184,13 @@ func (m *Manager) sync(compareHash uint64, httpClient *http.Client) (uint64, err
 	for jobName, scrapeConfig := range scrapeConfigsResponse {
 		var httpSD promHTTP.SDConfig
 		if m.cfg.HTTPSDConfig == nil {
-			httpSD = promHTTP.SDConfig{
-				RefreshInterval: model.Duration(30 * time.Second),
-			}
+			httpSD = promHTTP.SDConfig{}
 		} else {
 			httpSD = promHTTP.SDConfig(*m.cfg.HTTPSDConfig)
+		}
+		if httpSD.RefreshInterval == 0 {
+			// e.g. an empty `http_sd_config: {}`; a zero interval would panic in the refresh ticker.
+			httpSD.RefreshInterval = model.Duration(30 * time.Second)
 		}
 		escapedJob := url.QueryEscape(jobName)
 		httpSD.URL = fmt.Sprintf("%s/jobs/%s/targets?collector_id=%s", m.cfg.ClientConfig.Endpoint, escapedJob, m.cfg.CollectorID)
@@ -254,18 +267,26 @@ func (m *Manager) applyCfg(cfg *promconfig.Config) error {
 	return m.discoveryManager.ApplyConfig(discoveryCfg)
 }
 
-func getScrapeConfigsResponse(httpClient *http.Client, baseURL string) (map[string]*promconfig.ScrapeConfig, error) {
+func getScrapeConfigsResponse(ctx context.Context, httpClient *http.Client, baseURL string) (map[string]*promconfig.ScrapeConfig, error) {
 	scrapeConfigsURL := baseURL + "/scrape_configs"
 	_, err := url.Parse(scrapeConfigsURL) // check if valid
 	if err != nil {
 		return nil, err
 	}
 
-	resp, err := httpClient.Get(scrapeConfigsURL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, scrapeConfigsURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected status %q from target allocator at %s", resp.Status, scrapeConfigsURL)
+	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -313,7 +334,54 @@ func getScrapeConfigHash(jobToScrapeConfig map[string]*promconfig.ScrapeConfig) 
 		if err != nil {
 			return 0, err
 		}
+		// YAML encoding redacts secrets, so include their values explicitly to detect credential rotations.
+		if err = hashSecrets(hash, reflect.ValueOf(jobToScrapeConfig[jobName])); err != nil {
+			return 0, err
+		}
 	}
 	_ = yamlEncoder.Close()
 	return hash.Sum64(), err
+}
+
+var secretType = reflect.TypeFor[commonconfig.Secret]()
+
+// hashSecrets writes the values of all the prometheus secrets reachable from v to w.
+// Secrets are redacted by the YAML encoder so they have to be hashed separately.
+func hashSecrets(w io.Writer, v reflect.Value) error {
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if v.IsNil() {
+			return nil
+		}
+		return hashSecrets(w, v.Elem())
+	case reflect.Struct:
+		for i := range v.NumField() {
+			if !v.Type().Field(i).IsExported() {
+				continue
+			}
+			if err := hashSecrets(w, v.Field(i)); err != nil {
+				return err
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		for i := range v.Len() {
+			if err := hashSecrets(w, v.Index(i)); err != nil {
+				return err
+			}
+		}
+	case reflect.Map:
+		keys := v.MapKeys()
+		sort.Slice(keys, func(i, j int) bool { return fmt.Sprint(keys[i]) < fmt.Sprint(keys[j]) })
+		for _, k := range keys {
+			if err := hashSecrets(w, v.MapIndex(k)); err != nil {
+				return err
+			}
+		}
+	case reflect.String:
+		if v.Type() == secretType {
+			_, err := w.Write([]byte(v.String()))
+			return err
+		}
+	}
+	return nil
 }

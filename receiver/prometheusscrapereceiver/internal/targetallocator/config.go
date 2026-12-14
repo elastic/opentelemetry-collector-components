@@ -24,7 +24,6 @@
 package targetallocator // import "github.com/elastic/opentelemetry-collector-components/receiver/prometheusscrapereceiver/internal/targetallocator"
 
 import (
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/url"
@@ -176,29 +175,10 @@ func configureSDHTTPClientConfigFromTA(httpSD *promHTTP.SDConfig, allocConf *Con
 		KeyFile:            allocConf.ClientConfig.TLS.KeyFile,
 	}
 
-	if allocConf.ClientConfig.TLS.CAPem != "" {
-		decodedCA, err := base64.StdEncoding.DecodeString(string(allocConf.ClientConfig.TLS.CAPem))
-		if err != nil {
-			return fmt.Errorf("failed to decode CA: %w", err)
-		}
-		httpSD.HTTPClientConfig.TLSConfig.CA = string(decodedCA)
-	}
-
-	if allocConf.ClientConfig.TLS.CertPem != "" {
-		decodedCert, err := base64.StdEncoding.DecodeString(string(allocConf.ClientConfig.TLS.CertPem))
-		if err != nil {
-			return fmt.Errorf("failed to decode Cert: %w", err)
-		}
-		httpSD.HTTPClientConfig.TLSConfig.Cert = string(decodedCert)
-	}
-
-	if allocConf.ClientConfig.TLS.KeyPem != "" {
-		decodedKey, err := base64.StdEncoding.DecodeString(string(allocConf.ClientConfig.TLS.KeyPem))
-		if err != nil {
-			return fmt.Errorf("failed to decode Key: %w", err)
-		}
-		httpSD.HTTPClientConfig.TLSConfig.Key = commonconfig.Secret(decodedKey)
-	}
+	// The PEM values are plain PEM text (not base64 encoded), the same as the collector TLS loader expects.
+	httpSD.HTTPClientConfig.TLSConfig.CA = string(allocConf.ClientConfig.TLS.CAPem)
+	httpSD.HTTPClientConfig.TLSConfig.Cert = string(allocConf.ClientConfig.TLS.CertPem)
+	httpSD.HTTPClientConfig.TLSConfig.Key = commonconfig.Secret(allocConf.ClientConfig.TLS.KeyPem)
 
 	if allocConf.ClientConfig.TLS.MinVersion != "" {
 		minVersion, err := convertTLSVersion(allocConf.ClientConfig.TLS.MinVersion)

@@ -31,7 +31,6 @@ package targetallocator
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -638,8 +637,9 @@ func TestTargetAllocatorJobRetrieval(t *testing.T) {
 				},
 				responses: map[string][]mockTargetAllocatorResponseRaw{
 					"/scrape_configs": {
+						// the error is retried and doesn't remove anything
 						mockTargetAllocatorResponseRaw{code: 404, data: map[string]map[string]any{}},
-						mockTargetAllocatorResponseRaw{code: 404, data: map[string]map[string]any{}},
+						mockTargetAllocatorResponseRaw{code: 200, data: map[string]map[string]any{}},
 					},
 				},
 			},
@@ -849,9 +849,9 @@ func TestConfigureSDHTTPClientConfigFromTA(t *testing.T) {
 			CAFile:     "/path/to/ca",
 			CertFile:   "/path/to/cert",
 			KeyFile:    "/path/to/key",
-			CAPem:      configopaque.String(base64.StdEncoding.EncodeToString([]byte("test-ca"))),
-			CertPem:    configopaque.String(base64.StdEncoding.EncodeToString([]byte("test-cert"))),
-			KeyPem:     configopaque.String(base64.StdEncoding.EncodeToString([]byte("test-key"))),
+			CAPem:      configopaque.String("test-ca"),
+			CertPem:    configopaque.String("test-cert"),
+			KeyPem:     configopaque.String("test-key"),
 			MinVersion: "1.2",
 			MaxVersion: "1.3",
 		},
