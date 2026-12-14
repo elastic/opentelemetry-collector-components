@@ -34,6 +34,7 @@ import (
 	"github.com/prometheus/common/promslog"
 	promconfig "github.com/prometheus/prometheus/config"
 	"github.com/prometheus/prometheus/discovery"
+	promHTTP "github.com/prometheus/prometheus/discovery/http"
 	"github.com/prometheus/prometheus/scrape"
 	"github.com/prometheus/prometheus/util/teststorage"
 	"github.com/stretchr/testify/assert"
@@ -376,4 +377,37 @@ func TestGetScrapeConfigHash_SecretRotation(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, h1, h2)
 	assert.Equal(t, h1, h3)
+}
+
+func TestGetScrapeConfigsResponse_NullJob(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("job: null\n"))
+	}))
+	defer server.Close()
+
+	_, err := getScrapeConfigsResponse(t.Context(), server.Client(), server.URL)
+	require.ErrorContains(t, err, `empty scrape config for job "job"`)
+}
+
+func TestManagerSyncEscapesJobAndCollectorID(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("node exporter:\n  job_name: node exporter\n"))
+	}))
+	defer server.Close()
+
+	cfg := &Config{Interval: 30 * time.Second, CollectorID: "pool+blue"}
+	cfg.ClientConfig.Endpoint = server.URL
+	promCfg, err := promconfig.Load("", nil)
+	require.NoError(t, err)
+
+	manager := NewManager(receivertest.NewNopSettings(metadata.Type), cfg, promCfg)
+	manager.scrapeManager, manager.discoveryManager = newTestManagers(t)
+	_, err = manager.sync(t.Context(), 0, server.Client())
+	require.NoError(t, err)
+
+	require.Len(t, promCfg.ScrapeConfigs, 1)
+	sd, ok := promCfg.ScrapeConfigs[0].ServiceDiscoveryConfigs[0].(*promHTTP.SDConfig)
+	require.True(t, ok)
+	// A space is %20 in a path segment (not +), and a + is %2B in a query value.
+	assert.Equal(t, server.URL+"/jobs/node%20exporter/targets?collector_id=pool%2Bblue", sd.URL)
 }

@@ -192,8 +192,9 @@ func (m *Manager) sync(ctx context.Context, compareHash uint64, httpClient *http
 			// e.g. an empty `http_sd_config: {}`; a zero interval would panic in the refresh ticker.
 			httpSD.RefreshInterval = model.Duration(30 * time.Second)
 		}
-		escapedJob := url.QueryEscape(jobName)
-		httpSD.URL = fmt.Sprintf("%s/jobs/%s/targets?collector_id=%s", m.cfg.ClientConfig.Endpoint, escapedJob, m.cfg.CollectorID)
+		// The job is a path segment and the collector ID a query value, so they are escaped differently.
+		httpSD.URL = fmt.Sprintf("%s/jobs/%s/targets?collector_id=%s",
+			m.cfg.ClientConfig.Endpoint, url.PathEscape(jobName), url.QueryEscape(m.cfg.CollectorID))
 
 		err = configureSDHTTPClientConfigFromTA(&httpSD, m.cfg)
 		if err != nil {
@@ -298,6 +299,12 @@ func getScrapeConfigsResponse(ctx context.Context, httpClient *http.Client, base
 	err = yaml.Unmarshal(envReplacedBody, &jobToScrapeConfig)
 	if err != nil {
 		return nil, err
+	}
+	// A null job, e.g. `{"job": null}`, is valid YAML but can't be used as a scrape config.
+	for jobName, scrapeConfig := range jobToScrapeConfig {
+		if scrapeConfig == nil {
+			return nil, fmt.Errorf("target allocator returned an empty scrape config for job %q", jobName)
+		}
 	}
 	return jobToScrapeConfig, nil
 }
