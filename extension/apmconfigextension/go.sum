@@ -42,8 +42,8 @@ github.com/elastic/go-elasticsearch/v8 v8.19.7 h1:fMsWcVgPDJMtyptspSmn4SDHykovo4
 github.com/elastic/go-elasticsearch/v8 v8.19.7/go.mod h1:jeWebApE1oFEW/hKZqx/IRYmP/aa2+WMJkOfk+AduSI=
 github.com/elastic/go-freelru v0.16.0 h1:gG2HJ1WXN2tNl5/p40JS/l59HjvjRhjyAa+oFTRArYs=
 github.com/elastic/go-freelru v0.16.0/go.mod h1:bSdWT4M0lW79K8QbX6XY2heQYSCqD7THoYf82pT/H3I=
-github.com/elastic/opentelemetry-lib v0.52.0 h1:/OIkWkae7UlX2eILcD6ilqq8QLhheTICt2mPr5vQlsU=
-github.com/elastic/opentelemetry-lib v0.52.0/go.mod h1:T4UZpTE868pBKDFIU6E5mpvsxQCk0HRyouoAeqEoW1Y=
+github.com/elastic/opentelemetry-lib v0.53.0 h1:WPpAm7w8yb2vKoQIvOTJVjRCflUZM3cXjrSG2FuXVL8=
+github.com/elastic/opentelemetry-lib v0.53.0/go.mod h1:PEZy3SNzs5jgONsuUz3H/XD6u2veRny9tJ61g+wi2P0=
 github.com/felixge/httpsnoop v1.1.0 h1:3YtUj32ZZkqZtt3sZZsClsymw/QDuVfpNhoA31zeORc=
 github.com/felixge/httpsnoop v1.1.0/go.mod h1:Zqxgdd+1Rkcz8euOqdr7lqgCRJztwr5hp9vDSi5UZCE=
 github.com/foxboron/go-tpm-keyfiles v0.0.0-20260902202739-8c9c2d1005f4 h1:zqtQvVnFZ71RsyDMNVAaWf4g2OVEDH5LDs26MZFHy7s=
