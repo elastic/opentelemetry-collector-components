@@ -31,6 +31,37 @@ import (
 	"github.com/elastic/opentelemetry-collector-components/extension/apikeyauthextension/internal/metadata"
 )
 
+func TestConfigValidatePrivilegeSetIDs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ids  []string
+		want string
+	}{
+		{name: "unique IDs", ids: []string{"apm", "legacy_source", "source_unrestricted2"}},
+		{name: "all IDs omitted", ids: []string{"", ""}},
+		{name: "duplicate ID", ids: []string{"apm", "legacy_source", "apm"}, want: `any_of::2::id: duplicate id "apm"`},
+		{name: "first ID omitted", ids: []string{"", "apm"}, want: "any_of::0::id: IDs must be set on all alternatives or omitted from all"},
+		{name: "last ID omitted", ids: []string{"apm", ""}, want: "any_of::1::id: IDs must be set on all alternatives or omitted from all"},
+		{name: "uppercase ID", ids: []string{"APM"}, want: `any_of::0::id: "APM" must match [a-z0-9_]+`},
+		{name: "ID with trailing whitespace", ids: []string{"apm "}, want: `any_of::0::id: "apm " must match [a-z0-9_]+`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := createDefaultConfig().(*Config)
+			for _, id := range tc.ids {
+				set := apmOrDefaultSource()[0]
+				set.ID = id
+				cfg.AnyOf = append(cfg.AnyOf, set)
+			}
+			err := confmap.Validate(cfg)
+			if tc.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, tc.want)
+		})
+	}
+}
+
 func TestLoadConfig(t *testing.T) {
 	t.Parallel()
 
@@ -248,6 +279,8 @@ func TestLoadConfig(t *testing.T) {
 			expected: func() *Config {
 				config := createDefaultConfig().(*Config)
 				config.AnyOf = apmOrDynamicSource()
+				config.AnyOf[0].ID = "apm"
+				config.AnyOf[1].ID = "named_source"
 				config.Cache.KeyMetadata = []string{"X-Source-Id"}
 				return config
 			}(),

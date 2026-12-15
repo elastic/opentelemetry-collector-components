@@ -135,11 +135,13 @@ apikeyauth/invalid_client_retry_delay:
 
 apikeyauth/any_of:
   any_of:
-    - application_privileges:
+    - id: apm
+      application_privileges:
         - application: apm
           privileges: ["event:write"]
           resources: ["-"]
-    - application_privileges:
+    - id: named_source
+      application_privileges:
         - application: streams
           privileges: [write]
           dynamic_resources:

@@ -1440,16 +1440,19 @@ func TestAuthenticator_AnyOf(t *testing.T) {
 		Resources:   []string{"*"},
 	}}
 	for _, tc := range []struct {
-		name     string
-		required []ApplicationPrivilegesConfig
-		grants   []string
-		wantCode codes.Code
+		name       string
+		required   []ApplicationPrivilegesConfig
+		grants     []string
+		wantCode   codes.Code
+		wantIDs    []string
+		withoutIDs bool
 	}{
-		{name: "first alternative", grants: []string{"apm/-/event:write"}},
-		{name: "second alternative", grants: []string{"streams/source:_default_/write"}},
-		{name: "both alternatives", grants: []string{"apm/-/event:write", "streams/source:_default_/write"}},
+		{name: "first alternative", grants: []string{"apm/-/event:write"}, wantIDs: []string{"apm"}},
+		{name: "second alternative", grants: []string{"streams/source:_default_/write"}, wantIDs: []string{"default_source"}},
+		{name: "both alternatives", grants: []string{"apm/-/event:write", "streams/source:_default_/write"}, wantIDs: []string{"apm", "default_source"}},
+		{name: "existing config with no IDs", grants: []string{"apm/-/event:write"}, withoutIDs: true},
 		{name: "no alternative", grants: []string{"streams/source:other/write"}, wantCode: codes.PermissionDenied},
-		{name: "required and alternative", required: required, grants: []string{"base/*/use", "apm/-/event:write"}},
+		{name: "required and alternative", required: required, grants: []string{"base/*/use", "apm/-/event:write"}, wantIDs: []string{"apm"}},
 		{name: "alternative without required", required: required, grants: []string{"apm/-/event:write"}, wantCode: codes.PermissionDenied},
 		{name: "required without alternative", required: required, grants: []string{"base/*/use"}, wantCode: codes.PermissionDenied},
 	} {
@@ -1459,11 +1462,111 @@ func TestAuthenticator_AnyOf(t *testing.T) {
 			config := createDefaultConfig().(*Config)
 			config.ApplicationPrivileges = tc.required
 			config.AnyOf = apmOrDefaultSource()
+			if !tc.withoutIDs {
+				config.AnyOf[0].ID = "apm"
+				config.AnyOf[1].ID = "default_source"
+			}
 			authenticator := newTestAuthenticator(t, srv, config)
-			err := authenticateWithMetadata(authenticator, nil)
-			assert.Equal(t, tc.wantCode, status.Code(err))
+			headers := map[string][]string{
+				"Authorization": {"ApiKey " + base64.StdEncoding.EncodeToString([]byte("id:secret"))},
+			}
+
+			// Exercise the uncached result and then the cached result.
+			for range 2 {
+				ctx, err := authenticator.Authenticate(t.Context(), headers)
+				require.Equal(t, tc.wantCode, status.Code(err))
+				auth := client.FromContext(ctx).Auth
+				if tc.wantCode != codes.OK {
+					assert.Nil(t, auth)
+					continue
+				}
+				require.NotNil(t, auth)
+				assert.Equal(t, "id", auth.GetAttribute("api_key"))
+				if tc.withoutIDs {
+					assert.NotContains(t, auth.GetAttributeNames(), MatchedPrivilegeSetIDsAttribute)
+					assert.Nil(t, auth.GetAttribute(MatchedPrivilegeSetIDsAttribute))
+					continue
+				}
+				assert.Contains(t, auth.GetAttributeNames(), MatchedPrivilegeSetIDsAttribute)
+				ids, ok := auth.GetAttribute(MatchedPrivilegeSetIDsAttribute).([]string)
+				require.True(t, ok)
+				require.Equal(t, tc.wantIDs, ids)
+
+				// Mutating the returned slice must leave the cached result intact.
+				ids[0] = "changed"
+			}
 			assert.Equal(t, 1, calls, "all privileges must be checked in a single request")
 		})
+	}
+}
+
+func TestAuthenticator_AnyOfMatchedIDsWithSkippedAlternative(t *testing.T) {
+	var calls int
+	srv := newMockElasticsearch(t, newGrantingHasPrivilegesHandler(t, &calls, "apm/-/event:write"))
+	config := createDefaultConfig().(*Config)
+	config.AnyOf = apmOrDynamicSource()
+	config.AnyOf[0], config.AnyOf[1] = config.AnyOf[1], config.AnyOf[0]
+	config.AnyOf[0].ID = "named_source"
+	config.AnyOf[1].ID = "apm"
+	config.Cache.KeyMetadata = []string{"X-Source-Id"}
+	authenticator := newTestAuthenticator(t, srv, config)
+
+	// Missing source metadata skips the first entry. Elasticsearch reports
+	// HasAllRequested based on the single APM check that it received.
+	headers := map[string][]string{
+		"Authorization": {"ApiKey " + base64.StdEncoding.EncodeToString([]byte("id:secret"))},
+	}
+	for range 2 {
+		ctx, err := authenticator.Authenticate(t.Context(), headers)
+		require.NoError(t, err)
+		auth := client.FromContext(ctx).Auth
+		require.NotNil(t, auth)
+		assert.Equal(t, []string{"apm"}, auth.GetAttribute(MatchedPrivilegeSetIDsAttribute))
+	}
+	assert.Equal(t, 1, calls)
+}
+
+func TestAuthenticator_AnyOfMatchedIDsCacheScopedBySource(t *testing.T) {
+	var calls int
+	srv := newMockElasticsearch(t, newGrantingHasPrivilegesHandler(t, &calls, "example/legacy:a/write", "example/scoped:b/write"))
+	config := createDefaultConfig().(*Config)
+	config.Cache.KeyMetadata = []string{"X-Source-Id"}
+	for _, id := range []string{"legacy", "scoped"} {
+		config.AnyOf = append(config.AnyOf, PrivilegeSetConfig{
+			ID: id,
+			ApplicationPrivileges: []ApplicationPrivilegesConfig{{
+				Application: "example",
+				Privileges:  []string{"write"},
+				DynamicResources: []DynamicResource{{
+					Metadata: "X-Source-Id",
+					Format:   id + ":%s",
+				}},
+			}},
+		})
+	}
+	authenticator := newTestAuthenticator(t, srv, config)
+	headers := map[string][]string{
+		"Authorization": {"ApiKey " + base64.StdEncoding.EncodeToString([]byte("id:secret"))},
+	}
+	for _, request := range []struct {
+		source    string
+		wantID    string
+		wantCalls int
+	}{
+		{source: "a", wantID: "legacy", wantCalls: 1},
+		{source: "b", wantID: "scoped", wantCalls: 2},
+		{source: "a", wantID: "legacy", wantCalls: 2},
+		{source: "b", wantID: "scoped", wantCalls: 2},
+	} {
+		ctx := client.NewContext(t.Context(), client.Info{
+			Metadata: client.NewMetadata(map[string][]string{"X-Source-Id": {request.source}}),
+		})
+		ctx, err := authenticator.Authenticate(ctx, headers)
+		require.NoError(t, err)
+		auth := client.FromContext(ctx).Auth
+		require.NotNil(t, auth)
+		assert.Equal(t, []string{request.wantID}, auth.GetAttribute(MatchedPrivilegeSetIDsAttribute), "source %q", request.source)
+		assert.Equal(t, request.wantCalls, calls, "source %q", request.source)
 	}
 }
 
