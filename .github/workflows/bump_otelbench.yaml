@@ -57,7 +57,7 @@ jobs:
         with:
           token: ${{ steps.get_token.outputs.token }}
 
-      - uses: elastic/oblt-actions/git/setup@37d142a1daa0cac6eaa7bb622a6dfaf1124eea0e
+      - uses: elastic/oblt-actions/git/setup@f23029a7b85e29cd71b4d0d8bbea24fcb0c69c16
         with:
           github-token: ${{ steps.get_token.outputs.token }}
 
