@@ -3,7 +3,7 @@ module github.com/elastic/opentelemetry-collector-components/extension/compresse
 go 1.26.0
 
 require (
-	github.com/klauspost/compress v1.20.5
+	github.com/klauspost/compress v1.21.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/extension/encoding v0.167.0
 	github.com/pierrec/lz4/v4 v4.1.35
 	github.com/stretchr/testify v1.12.1
