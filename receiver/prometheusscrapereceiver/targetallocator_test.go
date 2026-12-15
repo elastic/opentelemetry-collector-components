@@ -23,6 +23,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -112,8 +113,13 @@ func (ta *mockTargetAllocator) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if rest, ok := strings.CutPrefix(r.URL.Path, "/jobs/"); ok {
-		name := strings.TrimSuffix(rest, "/targets")
+	// The job is decoded from the raw path with QueryUnescape, like the real target allocator does.
+	if rest, ok := strings.CutPrefix(r.URL.EscapedPath(), "/jobs/"); ok {
+		name, err := url.QueryUnescape(strings.TrimSuffix(rest, "/targets"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		address, found := ta.targets[name]
 		if !found {
 			http.NotFound(w, r)
@@ -254,27 +260,54 @@ func TestTargetAllocatorJobsAreUpdated(t *testing.T) {
 	}, 20*time.Second, 100*time.Millisecond, "the removed job is still being scraped")
 }
 
-func TestTargetAllocatorSkipsUnsupportedJob(t *testing.T) {
-	supported := newTarget(t, "text/plain; version=0.0.4", textFixture)
-	unsupported := newTarget(t, "text/plain; version=0.0.4", textFixture)
+func TestTargetAllocatorUnsupportedJobUpdate(t *testing.T) {
+	healthy := newTarget(t, "text/plain; version=0.0.4", textFixture)
+	changing := newTarget(t, "text/plain; version=0.0.4", textFixture)
 	ta := newMockTargetAllocator(t)
-	ta.setJob("supported", supported, nil)
-	// Custom bucket native histograms can't be represented, so a job that converts to them is not supported.
-	ta.setJob("nhcb", unsupported, map[string]any{"convert_classic_histograms_to_nhcb": true})
+	ta.setJob("healthy", healthy, nil)
+	ta.setJob("changing", changing, nil)
 
 	core, logs := observer.New(zapcore.ErrorLevel)
 	settings := receivertest.NewNopSettings(typ)
 	settings.Logger = zap.New(core)
 
 	sink := startReceiver(t, settings, taConfig(t, ta, nil))
-	require.Eventually(t, func() bool { return upSeen(sink, "supported") }, 10*time.Second, 50*time.Millisecond)
+	require.Eventually(t, func() bool { return upSeen(sink, "healthy") && upSeen(sink, "changing") }, 10*time.Second, 50*time.Millisecond)
 
-	// One unsupported job doesn't stop the other jobs, it is reported instead.
-	assert.False(t, upSeen(sink, "nhcb"))
-	assert.Zero(t, unsupported.scrape.Load())
+	// stopped reports whether the target is not scraped anymore.
+	stopped := func(tg *target) bool {
+		before := tg.scrape.Load()
+		time.Sleep(500 * time.Millisecond)
+		return tg.scrape.Load() == before
+	}
+
+	// An allocator refresh makes a running job unsupported: custom bucket native histograms can't be represented.
+	ta.setJob("changing", changing, map[string]any{"convert_classic_histograms_to_nhcb": true})
+	require.Eventually(t, func() bool { return stopped(changing) }, 20*time.Second, 100*time.Millisecond,
+		"the unsupported job is still being scraped")
+	// It is reported, and it doesn't stop the other job.
 	require.Eventually(t, func() bool {
-		return logs.FilterMessageSnippet("convert_classic_histograms_to_nhcb is not supported").FilterField(zap.String("jobName", "nhcb")).Len() > 0
+		return logs.FilterMessageSnippet("convert_classic_histograms_to_nhcb is not supported").FilterField(zap.String("jobName", "changing")).Len() > 0
 	}, 10*time.Second, 50*time.Millisecond)
+	before := healthy.scrape.Load()
+	require.Eventually(t, func() bool { return healthy.scrape.Load() > before+1 }, 10*time.Second, 50*time.Millisecond,
+		"the other job stopped being scraped")
+
+	// Once the flag is removed, the job is scraped again.
+	ta.setJob("changing", changing, nil)
+	resumed := changing.scrape.Load()
+	require.Eventually(t, func() bool { return changing.scrape.Load() > resumed+1 }, 10*time.Second, 50*time.Millisecond,
+		"the job was not scraped again after the flag was removed")
+}
+
+func TestTargetAllocatorJobNameWithSpecialChars(t *testing.T) {
+	tg := newTarget(t, "text/plain; version=0.0.4", textFixture)
+	ta := newMockTargetAllocator(t)
+	// `+` and space have to survive the round trip through the URL of the targets of the job.
+	ta.setJob("api+canary node", tg, nil)
+
+	sink := startReceiver(t, receivertest.NewNopSettings(typ), taConfig(t, ta, nil))
+	require.Eventually(t, func() bool { return upSeen(sink, "api+canary node") }, 10*time.Second, 50*time.Millisecond)
 }
 
 func TestTargetAllocatorUnreachableHonorsStartContext(t *testing.T) {

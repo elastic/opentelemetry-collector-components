@@ -26,6 +26,8 @@ package targetallocator
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -390,24 +392,39 @@ func TestGetScrapeConfigsResponse_NullJob(t *testing.T) {
 }
 
 func TestManagerSyncEscapesJobAndCollectorID(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("node exporter:\n  job_name: node exporter\n"))
-	}))
-	defer server.Close()
+	for _, tc := range []struct{ job, wantJob string }{
+		{job: "node exporter", wantJob: "node+exporter"},
+		{job: "api+canary", wantJob: "api%2Bcanary"},
+	} {
+		t.Run(tc.job, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tc.job + ":\n  job_name: " + tc.job + "\n"))
+			}))
+			defer server.Close()
 
-	cfg := &Config{Interval: 30 * time.Second, CollectorID: "pool+blue"}
-	cfg.ClientConfig.Endpoint = server.URL
-	promCfg, err := promconfig.Load("", nil)
-	require.NoError(t, err)
+			cfg := &Config{Interval: 30 * time.Second, CollectorID: "pool+blue"}
+			cfg.ClientConfig.Endpoint = server.URL
+			promCfg, err := promconfig.Load("", nil)
+			require.NoError(t, err)
 
-	manager := NewManager(receivertest.NewNopSettings(metadata.Type), cfg, promCfg)
-	manager.scrapeManager, manager.discoveryManager = newTestManagers(t)
-	_, err = manager.sync(t.Context(), 0, server.Client())
-	require.NoError(t, err)
+			manager := NewManager(receivertest.NewNopSettings(metadata.Type), cfg, promCfg)
+			manager.scrapeManager, manager.discoveryManager = newTestManagers(t)
+			_, err = manager.sync(t.Context(), 0, server.Client())
+			require.NoError(t, err)
 
-	require.Len(t, promCfg.ScrapeConfigs, 1)
-	sd, ok := promCfg.ScrapeConfigs[0].ServiceDiscoveryConfigs[0].(*promHTTP.SDConfig)
-	require.True(t, ok)
-	// A space is %20 in a path segment (not +), and a + is %2B in a query value.
-	assert.Equal(t, server.URL+"/jobs/node%20exporter/targets?collector_id=pool%2Bblue", sd.URL)
+			require.Len(t, promCfg.ScrapeConfigs, 1)
+			sd, ok := promCfg.ScrapeConfigs[0].ServiceDiscoveryConfigs[0].(*promHTTP.SDConfig)
+			require.True(t, ok)
+			// A + is %2B in a query value, and the target allocator decodes the job like one.
+			assert.Equal(t, server.URL+"/jobs/"+tc.wantJob+"/targets?collector_id=pool%2Bblue", sd.URL)
+
+			// The round trip gives back the job and the collector ID.
+			u, err := url.Parse(sd.URL)
+			require.NoError(t, err)
+			decoded, err := url.QueryUnescape(strings.TrimSuffix(strings.TrimPrefix(u.EscapedPath(), "/jobs/"), "/targets"))
+			require.NoError(t, err)
+			assert.Equal(t, tc.job, decoded)
+			assert.Equal(t, "pool+blue", u.Query().Get("collector_id"))
+		})
+	}
 }

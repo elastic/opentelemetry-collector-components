@@ -192,9 +192,10 @@ func (m *Manager) sync(ctx context.Context, compareHash uint64, httpClient *http
 			// e.g. an empty `http_sd_config: {}`; a zero interval would panic in the refresh ticker.
 			httpSD.RefreshInterval = model.Duration(30 * time.Second)
 		}
-		// The job is a path segment and the collector ID a query value, so they are escaped differently.
+		// The target allocator decodes the job of the path with url.QueryUnescape, so it has to be encoded with
+		// url.QueryEscape: url.PathEscape leaves a `+` as is, which would be read as a space.
 		httpSD.URL = fmt.Sprintf("%s/jobs/%s/targets?collector_id=%s",
-			m.cfg.ClientConfig.Endpoint, url.PathEscape(jobName), url.QueryEscape(m.cfg.CollectorID))
+			m.cfg.ClientConfig.Endpoint, url.QueryEscape(jobName), url.QueryEscape(m.cfg.CollectorID))
 
 		err = configureSDHTTPClientConfigFromTA(&httpSD, m.cfg)
 		if err != nil {
