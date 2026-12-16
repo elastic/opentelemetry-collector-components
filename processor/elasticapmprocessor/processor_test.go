@@ -606,6 +606,73 @@ func TestConsumeTraces_ECSOTLPFallbacks(t *testing.T) {
 }
 
 // TestSkipEnrichmentLogs tests that logs are only enriched when skipEnrichment is false or when mapping mode is ecs
+// TestConsumeTraces_MessagingAttrsByMappingMode asserts that the messaging
+// semconv attributes are only removed when the request is in ECS mapping mode.
+// In any other mode (header unset or set to a non-ECS value) the original
+// attributes are retained alongside the derived Elastic ones.
+func TestConsumeTraces_MessagingAttrsByMappingMode(t *testing.T) {
+	messagingAttrs := map[string]string{
+		"messaging.system":           "kafka",
+		"messaging.operation.name":   "process",
+		"messaging.destination.name": "TestTopic",
+	}
+
+	for _, tc := range []struct {
+		name        string
+		mappingMode string // empty leaves x-elastic-mapping-mode unset
+		sdkName     string
+		retained    bool
+	}{
+		{name: "unset", sdkName: "opentelemetry", retained: true},
+		{name: "otel", mappingMode: "otel", sdkName: "opentelemetry", retained: true},
+		{name: "ecs_otlp", mappingMode: "ecs", sdkName: "opentelemetry", retained: false},
+		{name: "ecs_intake", mappingMode: "ecs", sdkName: "ElasticAPM", retained: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var clientInfo client.Info
+			if tc.mappingMode != "" {
+				clientInfo.Metadata = client.NewMetadata(map[string][]string{
+					"x-elastic-mapping-mode": {tc.mappingMode},
+				})
+			}
+			ctx := client.NewContext(context.Background(), clientInfo)
+
+			next := &consumertest.TracesSink{}
+			tp, err := NewFactory().CreateTraces(ctx, processortest.NewNopSettings(metadata.Type), NewDefaultConfig(), next)
+			require.NoError(t, err)
+
+			traces := ptrace.NewTraces()
+			appendTraceResourceSpan(traces, "messaging-service", tc.sdkName, "linux", "TestTopic process")
+			inputAttrs := traces.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).Attributes()
+			for k, v := range messagingAttrs {
+				inputAttrs.PutStr(k, v)
+			}
+
+			require.NoError(t, tp.ConsumeTraces(ctx, traces))
+			attrs := next.AllTraces()[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).Attributes()
+
+			// The derived Elastic attributes are set regardless of the mode.
+			txnType, ok := attrs.Get(elasticattr.TransactionType)
+			require.True(t, ok)
+			assert.Equal(t, "messaging", txnType.Str())
+			queueName, ok := attrs.Get(elasticattr.TransactionMessageQueueName)
+			require.True(t, ok)
+			assert.Equal(t, "TestTopic", queueName.Str())
+
+			for k, v := range messagingAttrs {
+				actual, ok := attrs.Get(k)
+				if !tc.retained {
+					assert.False(t, ok, "%s must be removed", k)
+					continue
+				}
+				if assert.True(t, ok, "%s must be retained", k) {
+					assert.Equal(t, v, actual.Str())
+				}
+			}
+		})
+	}
+}
+
 func TestSkipEnrichmentLogs(t *testing.T) {
 	testCases := []struct {
 		name           string
