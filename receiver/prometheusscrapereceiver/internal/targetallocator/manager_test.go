@@ -24,13 +24,16 @@
 package targetallocator
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/cenkalti/backoff/v7"
 	"github.com/prometheus/client_golang/prometheus"
 	commonconfig "github.com/prometheus/common/config"
 	"github.com/prometheus/common/promslog"
@@ -200,6 +203,36 @@ func TestGetScrapeConfigsResponse_HTTPError(t *testing.T) {
 	// An unsuccessful status must not be treated as an empty job list.
 	assert.Error(t, err)
 	assert.Empty(t, config)
+}
+
+func TestGetScrapeConfigsResponse_Retriable(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		code      int
+		body      string
+		permanent bool
+	}{
+		{name: "500", code: http.StatusInternalServerError},
+		{name: "503", code: http.StatusServiceUnavailable},
+		{name: "429", code: http.StatusTooManyRequests},
+		{name: "404", code: http.StatusNotFound, permanent: true},
+		{name: "401", code: http.StatusUnauthorized, permanent: true},
+		{name: "invalid yaml", code: http.StatusOK, body: "invalid: yaml: content: [[[", permanent: true},
+		{name: "null job", code: http.StatusOK, body: "job: null\n", permanent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.code)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+
+			_, err := getScrapeConfigsResponse(t.Context(), server.Client(), server.URL)
+			require.Error(t, err)
+			// Only what can't succeed by waiting stops the retries: connection errors, 5xx and 429 are retried.
+			assert.Equal(t, tc.permanent, errors.Is(err, backoff.ErrPermanent))
+		})
+	}
 }
 
 func TestGetScrapeConfigsResponse_InvalidYAML(t *testing.T) {
@@ -507,4 +540,28 @@ scrape_configs:
 	assert.True(t, isStatic, "the configured job was replaced by the one of the target allocator")
 	assert.Equal(t, "same", promCfg.ScrapeConfigs[1].JobName)
 	assert.Equal(t, 2, logs.FilterMessageSnippet("a job with the same name already exists").Len())
+}
+
+func TestManagerStartFailsFastOnClientError(t *testing.T) {
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	cfg := &Config{Interval: 30 * time.Second, CollectorID: "test-collector"}
+	cfg.ClientConfig.Endpoint = server.URL
+	promCfg, err := promconfig.Load("", nil)
+	require.NoError(t, err)
+
+	manager := NewManager(receivertest.NewNopSettings(metadata.Type), cfg, promCfg)
+	scrapeManager, discoveryManager := newTestManagers(t)
+
+	// A wrong endpoint, for example, can't be fixed by waiting, so Start doesn't retry for minutes.
+	start := time.Now()
+	err = manager.Start(t.Context(), componenttest.NewNopHost(), scrapeManager, discoveryManager)
+	require.ErrorContains(t, err, "404")
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.Equal(t, int64(1), requests.Load())
 }

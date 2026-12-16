@@ -307,7 +307,12 @@ func getScrapeConfigsResponse(ctx context.Context, httpClient *http.Client, base
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status %q from target allocator at %s", resp.Status, scrapeConfigsURL)
+		err = fmt.Errorf("unexpected status %q from target allocator at %s", resp.Status, scrapeConfigsURL)
+		// A 4xx other than 429 will not succeed by waiting, unlike 5xx and 429.
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests {
+			return nil, backoff.Permanent(err)
+		}
+		return nil, err
 	}
 
 	body, err := io.ReadAll(resp.Body)
@@ -319,12 +324,12 @@ func getScrapeConfigsResponse(ctx context.Context, httpClient *http.Client, base
 	envReplacedBody := instantiateShard(body, os.LookupEnv)
 	err = yaml.Unmarshal(envReplacedBody, &jobToScrapeConfig)
 	if err != nil {
-		return nil, err
+		return nil, backoff.Permanent(err)
 	}
 	// A null job, e.g. `{"job": null}`, is valid YAML but can't be used as a scrape config.
 	for jobName, scrapeConfig := range jobToScrapeConfig {
 		if scrapeConfig == nil {
-			return nil, fmt.Errorf("target allocator returned an empty scrape config for job %q", jobName)
+			return nil, backoff.Permanent(fmt.Errorf("target allocator returned an empty scrape config for job %q", jobName))
 		}
 	}
 	return jobToScrapeConfig, nil

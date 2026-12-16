@@ -638,7 +638,7 @@ func TestTargetAllocatorJobRetrieval(t *testing.T) {
 				responses: map[string][]mockTargetAllocatorResponseRaw{
 					"/scrape_configs": {
 						// the error is retried and doesn't remove anything
-						mockTargetAllocatorResponseRaw{code: 404, data: map[string]map[string]any{}},
+						mockTargetAllocatorResponseRaw{code: 503, data: map[string]map[string]any{}},
 						mockTargetAllocatorResponseRaw{code: 200, data: map[string]map[string]any{}},
 					},
 				},
