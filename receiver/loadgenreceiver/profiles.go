@@ -18,12 +18,9 @@
 package loadgenreceiver // import "github.com/elastic/opentelemetry-collector-components/receiver/loadgenreceiver"
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	_ "embed"
 	"errors"
-	"io"
 	"sync"
 	"time"
 
@@ -45,7 +42,7 @@ type profilesGenerator struct {
 	cfg    *Config
 	logger *zap.Logger
 
-	samples *list.LoopingList[pprofile.Profiles]
+	samples *replaySource[pprofile.Profiles]
 
 	stats   Stats
 	statsMu sync.Mutex
@@ -61,43 +58,11 @@ func createProfilesReceiver(
 	set receiver.Settings,
 	config component.Config,
 	consumer xconsumer.Profiles,
-) (_ xreceiver.Profiles, err error) {
+) (xreceiver.Profiles, error) {
 	genConfig := config.(*Config)
-
 	parser := pprofile.JSONUnmarshaler{}
-	var sampleProfiles io.Reader = bytes.NewReader(demoProfiles)
-
-	if genConfig.Profiles.Path != "" {
-		var rc io.ReadCloser
-		rc, err = openJSONLFile(genConfig.Profiles.JsonlFile)
-		if err != nil {
-			return nil, err
-		}
-		defer func() {
-			if closeErr := rc.Close(); closeErr != nil && err == nil {
-				err = closeErr
-			}
-		}()
-		sampleProfiles = rc
-	}
-
-	maxBufferSize := genConfig.Profiles.MaxBufferSize
-	if maxBufferSize == 0 {
-		maxBufferSize = maxScannerBufSize
-	}
-
-	var items []pprofile.Profiles
-	scanner := bufio.NewScanner(sampleProfiles)
-	scanner.Buffer(make([]byte, 0, maxBufferSize), maxBufferSize)
-	for scanner.Scan() {
-		profileBytes := scanner.Bytes()
-		lineProfiles, err := parser.UnmarshalProfiles(profileBytes)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, lineProfiles)
-	}
-	if err := scanner.Err(); err != nil {
+	samples, err := newReplaySource(genConfig.Profiles.JsonlFile, genConfig.Profiles.SignalConfig, demoProfiles, parser.UnmarshalProfiles)
+	if err != nil {
 		return nil, err
 	}
 
@@ -105,7 +70,7 @@ func createProfilesReceiver(
 		cfg:      genConfig,
 		logger:   set.Logger,
 		consumer: consumer,
-		samples:  list.NewLoopingList(items, genConfig.Profiles.MaxReplay),
+		samples:  samples,
 	}, nil
 }
 
@@ -131,8 +96,10 @@ func (ar *profilesGenerator) Start(ctx context.Context, _ component.Host) error 
 					// See https://github.com/open-telemetry/opentelemetry-collector/blob/461a3558086a03ab13ea121d12e28e185a1c79b0/internal/fanoutconsumer/logs.go#L70
 					next = pprofile.NewProfiles()
 				}
-				err := ar.nextProfiles(next)
-				if errors.Is(err, list.ErrLoopLimitReached) {
+				if err := ar.nextProfiles(next); err != nil {
+					if !errors.Is(err, list.ErrLoopLimitReached) {
+						ar.logger.Error("File replay stopped", zap.Error(err))
+					}
 					return
 				}
 				// For graceful shutdown, use ctx instead of startCtx to shield Consume* from context canceled
@@ -157,12 +124,15 @@ func (ar *profilesGenerator) Start(ctx context.Context, _ component.Host) error 
 			}
 		}()
 	}
-	go func() {
-		ar.inflightConcurrency.Wait()
-		if ar.cfg.Profiles.doneCh != nil {
-			ar.cfg.Profiles.doneCh <- ar.stats
-		}
-	}()
+	if doneCh := ar.cfg.Profiles.doneCh; doneCh != nil {
+		go func() {
+			ar.inflightConcurrency.Wait()
+			select {
+			case doneCh <- ar.stats:
+			case <-startCtx.Done():
+			}
+		}()
+	}
 	return nil
 }
 
@@ -171,16 +141,14 @@ func (ar *profilesGenerator) Shutdown(context.Context) error {
 		ar.cancelFn()
 	}
 	ar.inflightConcurrency.Wait()
-	return nil
+	return ar.samples.closeFile()
 }
 
 func (ar *profilesGenerator) nextProfiles(next pprofile.Profiles) error {
 	now := pcommon.NewTimestampFromTime(time.Now())
-	sample, err := ar.samples.Next()
-	if err != nil {
+	if err := ar.samples.next(next); err != nil {
 		return err
 	}
-	sample.CopyTo(next)
 
 	rm := next.ResourceProfiles()
 	for i := 0; i < rm.Len(); i++ {

@@ -18,12 +18,9 @@
 package loadgenreceiver // import "github.com/elastic/opentelemetry-collector-components/receiver/loadgenreceiver"
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	_ "embed"
 	"errors"
-	"io"
 	"sync"
 	"time"
 
@@ -44,7 +41,7 @@ type tracesGenerator struct {
 	cfg    *Config
 	logger *zap.Logger
 
-	samples *list.LoopingList[ptrace.Traces]
+	samples *replaySource[ptrace.Traces]
 
 	stats   Stats
 	statsMu sync.Mutex
@@ -60,43 +57,11 @@ func createTracesReceiver(
 	set receiver.Settings,
 	config component.Config,
 	consumer consumer.Traces,
-) (_ receiver.Traces, err error) {
+) (receiver.Traces, error) {
 	genConfig := config.(*Config)
-
 	parser := ptrace.JSONUnmarshaler{}
-	var sampleTraces io.Reader = bytes.NewReader(demoTraces)
-
-	if genConfig.Traces.Path != "" {
-		var rc io.ReadCloser
-		rc, err = openJSONLFile(genConfig.Traces.JsonlFile)
-		if err != nil {
-			return nil, err
-		}
-		defer func() {
-			if closeErr := rc.Close(); closeErr != nil && err == nil {
-				err = closeErr
-			}
-		}()
-		sampleTraces = rc
-	}
-
-	maxBufferSize := genConfig.Traces.MaxBufferSize
-	if maxBufferSize == 0 {
-		maxBufferSize = maxScannerBufSize
-	}
-
-	var items []ptrace.Traces
-	scanner := bufio.NewScanner(sampleTraces)
-	scanner.Buffer(make([]byte, 0, maxBufferSize), maxBufferSize)
-	for scanner.Scan() {
-		traceBytes := scanner.Bytes()
-		lineTraces, err := parser.UnmarshalTraces(traceBytes)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, lineTraces)
-	}
-	if err := scanner.Err(); err != nil {
+	samples, err := newReplaySource(genConfig.Traces.JsonlFile, genConfig.Traces.SignalConfig, demoTraces, parser.UnmarshalTraces)
+	if err != nil {
 		return nil, err
 	}
 
@@ -104,7 +69,7 @@ func createTracesReceiver(
 		cfg:      genConfig,
 		logger:   set.Logger,
 		consumer: consumer,
-		samples:  list.NewLoopingList(items, genConfig.Traces.MaxReplay),
+		samples:  samples,
 	}, nil
 }
 
@@ -130,8 +95,10 @@ func (ar *tracesGenerator) Start(ctx context.Context, _ component.Host) error {
 					// See https://github.com/open-telemetry/opentelemetry-collector/blob/461a3558086a03ab13ea121d12e28e185a1c79b0/internal/fanoutconsumer/logs.go#L70
 					next = ptrace.NewTraces()
 				}
-				err := ar.nextTraces(next)
-				if errors.Is(err, list.ErrLoopLimitReached) {
+				if err := ar.nextTraces(next); err != nil {
+					if !errors.Is(err, list.ErrLoopLimitReached) {
+						ar.logger.Error("File replay stopped", zap.Error(err))
+					}
 					return
 				}
 				// For graceful shutdown, use ctx instead of startCtx to shield Consume* from context canceled
@@ -155,12 +122,15 @@ func (ar *tracesGenerator) Start(ctx context.Context, _ component.Host) error {
 			}
 		}()
 	}
-	go func() {
-		ar.inflightConcurrency.Wait()
-		if ar.cfg.Traces.doneCh != nil {
-			ar.cfg.Traces.doneCh <- ar.stats
-		}
-	}()
+	if doneCh := ar.cfg.Traces.doneCh; doneCh != nil {
+		go func() {
+			ar.inflightConcurrency.Wait()
+			select {
+			case doneCh <- ar.stats:
+			case <-startCtx.Done():
+			}
+		}()
+	}
 	return nil
 }
 
@@ -169,15 +139,13 @@ func (ar *tracesGenerator) Shutdown(context.Context) error {
 		ar.cancelFn()
 	}
 	ar.inflightConcurrency.Wait()
-	return nil
+	return ar.samples.closeFile()
 }
 
 func (ar *tracesGenerator) nextTraces(next ptrace.Traces) error {
-	sample, err := ar.samples.Next()
-	if err != nil {
+	if err := ar.samples.next(next); err != nil {
 		return err
 	}
-	sample.CopyTo(next)
 
 	rm := next.ResourceSpans()
 	for i := 0; i < rm.Len(); i++ {

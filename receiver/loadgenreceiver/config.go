@@ -28,7 +28,7 @@ import (
 )
 
 const (
-	maxScannerBufSize = 1024 * 1024
+	maxScannerBufSize = 8 * 1024 * 1024
 	// the type of compression codec
 	compressionZSTD = "zstd"
 )
@@ -66,8 +66,8 @@ type SignalConfig struct {
 	// MaxReplay is an optional configuration to specify the number of times the file is replayed.
 	MaxReplay int `mapstructure:"max_replay"`
 
-	// MaxBufferSize defines the maximum acceptable size for the file content. Set to 0 if you don't want
-	// to set a limit.
+	// MaxBufferSize limits the scanner buffer for a single JSONL batch, in bytes.
+	// Zero uses the default limit of 8 MiB.
 	MaxBufferSize int `mapstructure:"max_buffer_size"`
 
 	// Jitter defines the range of random delay the receiver waits between forwarding signals.

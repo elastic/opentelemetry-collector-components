@@ -18,12 +18,9 @@
 package loadgenreceiver // import "github.com/elastic/opentelemetry-collector-components/receiver/loadgenreceiver"
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	_ "embed"
 	"errors"
-	"io"
 	"sync"
 	"time"
 
@@ -44,7 +41,7 @@ type logsGenerator struct {
 	cfg    *Config
 	logger *zap.Logger
 
-	samples *list.LoopingList[plog.Logs]
+	samples *replaySource[plog.Logs]
 
 	stats   Stats
 	statsMu sync.Mutex
@@ -60,51 +57,20 @@ func createLogsReceiver(
 	set receiver.Settings,
 	config component.Config,
 	consumer consumer.Logs,
-) (_ receiver.Logs, err error) {
+) (receiver.Logs, error) {
 	genConfig := config.(*Config)
+	var embedded []byte
+	if genConfig.Logs.Path == "" {
+		var err error
+		embedded, err = logsPresetData(genConfig.Logs.Preset)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	parser := plog.JSONUnmarshaler{}
-	var sampleLogs io.Reader
-
-	switch {
-	case genConfig.Logs.Path != "":
-		var rc io.ReadCloser
-		rc, err = openJSONLFile(genConfig.Logs.JsonlFile)
-		if err != nil {
-			return nil, err
-		}
-		defer func() {
-			if closeErr := rc.Close(); closeErr != nil && err == nil {
-				err = closeErr
-			}
-		}()
-		sampleLogs = rc
-	default:
-		var data []byte
-		data, err = logsPresetData(genConfig.Logs.Preset)
-		if err != nil {
-			return nil, err
-		}
-		sampleLogs = bytes.NewReader(data)
-	}
-
-	maxBufferSize := genConfig.Logs.MaxBufferSize
-	if maxBufferSize == 0 {
-		maxBufferSize = maxScannerBufSize
-	}
-
-	var items []plog.Logs
-	scanner := bufio.NewScanner(sampleLogs)
-	scanner.Buffer(make([]byte, 0, maxBufferSize), maxBufferSize)
-	for scanner.Scan() {
-		logBytes := scanner.Bytes()
-		lineLogs, err := parser.UnmarshalLogs(logBytes)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, lineLogs)
-	}
-	if err := scanner.Err(); err != nil {
+	samples, err := newReplaySource(genConfig.Logs.JsonlFile, genConfig.Logs.SignalConfig, embedded, parser.UnmarshalLogs)
+	if err != nil {
 		return nil, err
 	}
 
@@ -112,7 +78,7 @@ func createLogsReceiver(
 		cfg:      genConfig,
 		logger:   set.Logger,
 		consumer: consumer,
-		samples:  list.NewLoopingList(items, genConfig.Logs.MaxReplay),
+		samples:  samples,
 	}, nil
 }
 
@@ -138,8 +104,10 @@ func (ar *logsGenerator) Start(ctx context.Context, _ component.Host) error {
 					// See https://github.com/open-telemetry/opentelemetry-collector/blob/461a3558086a03ab13ea121d12e28e185a1c79b0/internal/fanoutconsumer/logs.go#L70
 					next = plog.NewLogs()
 				}
-				err := ar.nextLogs(next)
-				if errors.Is(err, list.ErrLoopLimitReached) {
+				if err := ar.nextLogs(next); err != nil {
+					if !errors.Is(err, list.ErrLoopLimitReached) {
+						ar.logger.Error("File replay stopped", zap.Error(err))
+					}
 					return
 				}
 				// For graceful shutdown, use ctx instead of startCtx to shield Consume* from context canceled
@@ -163,12 +131,15 @@ func (ar *logsGenerator) Start(ctx context.Context, _ component.Host) error {
 			}
 		}()
 	}
-	go func() {
-		ar.inflightConcurrency.Wait()
-		if ar.cfg.Logs.doneCh != nil {
-			ar.cfg.Logs.doneCh <- ar.stats
-		}
-	}()
+	if doneCh := ar.cfg.Logs.doneCh; doneCh != nil {
+		go func() {
+			ar.inflightConcurrency.Wait()
+			select {
+			case doneCh <- ar.stats:
+			case <-startCtx.Done():
+			}
+		}()
+	}
 	return nil
 }
 
@@ -177,17 +148,15 @@ func (ar *logsGenerator) Shutdown(context.Context) error {
 		ar.cancelFn()
 	}
 	ar.inflightConcurrency.Wait()
-	return nil
+	return ar.samples.closeFile()
 }
 
 func (ar *logsGenerator) nextLogs(next plog.Logs) error {
 	now := pcommon.NewTimestampFromTime(time.Now())
 
-	sample, err := ar.samples.Next()
-	if err != nil {
+	if err := ar.samples.next(next); err != nil {
 		return err
 	}
-	sample.CopyTo(next)
 
 	rm := next.ResourceLogs()
 	for i := 0; i < rm.Len(); i++ {
