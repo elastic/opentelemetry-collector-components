@@ -139,6 +139,9 @@ func NewDefaultTraceEnricher(baseCfg config.Config) *DefaultTraceEnricher {
 	// The messaging semconv attributes are only removed in ECS mapping mode,
 	// where the derived Elastic fields replace them. Outside of ECS the
 	// original attributes are expected to be retained alongside the derived ones.
+	//
+	// This intentionally overrides the user configuration: remove_messaging
+	// is only respected in ECS mapping mode and cannot be enabled otherwise.
 	baseCfg.Transaction.RemoveMessaging.Enabled = false
 	baseCfg.Span.RemoveMessaging.Enabled = false
 	return &DefaultTraceEnricher{

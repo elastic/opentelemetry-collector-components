@@ -77,8 +77,12 @@ type ElasticTransactionConfig struct {
 	EventOutcome        AttributeConfig `mapstructure:"event_outcome"`
 	InferredSpans       AttributeConfig `mapstructure:"inferred_spans"`
 	UserAgent           AttributeConfig `mapstructure:"user_agent"`
-	RemoveMessaging     AttributeConfig `mapstructure:"remove_messaging"`
-	MessageQueueName    AttributeConfig `mapstructure:"message_queue_name"`
+	// RemoveMessaging removes the messaging semconv attributes once the
+	// Elastic fields have been derived from them.
+	// Only respected in ECS mapping mode. In any other mapping mode the
+	// messaging attributes are always retained, regardless of this setting.
+	RemoveMessaging  AttributeConfig `mapstructure:"remove_messaging"`
+	MessageQueueName AttributeConfig `mapstructure:"message_queue_name"`
 }
 
 // ElasticSpanConfig configures the enrichment attributes for the spans
@@ -98,8 +102,12 @@ type ElasticSpanConfig struct {
 	DestinationService  AttributeConfig `mapstructure:"destination_service"`
 	InferredSpans       AttributeConfig `mapstructure:"inferred_spans"`
 	UserAgent           AttributeConfig `mapstructure:"user_agent"`
-	RemoveMessaging     AttributeConfig `mapstructure:"remove_messaging"`
-	MessageQueueName    AttributeConfig `mapstructure:"message_queue_name"`
+	// RemoveMessaging removes the messaging semconv attributes once the
+	// Elastic fields have been derived from them.
+	// Only respected in ECS mapping mode. In any other mapping mode the
+	// messaging attributes are always retained, regardless of this setting.
+	RemoveMessaging  AttributeConfig `mapstructure:"remove_messaging"`
+	MessageQueueName AttributeConfig `mapstructure:"message_queue_name"`
 }
 
 // SpanEventConfig configures enrichment attributes for the span events.

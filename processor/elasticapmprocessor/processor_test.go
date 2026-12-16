@@ -605,7 +605,6 @@ func TestConsumeTraces_ECSOTLPFallbacks(t *testing.T) {
 	assert.False(t, ok)
 }
 
-// TestSkipEnrichmentLogs tests that logs are only enriched when skipEnrichment is false or when mapping mode is ecs
 // TestConsumeTraces_MessagingAttrsByMappingMode asserts that the messaging
 // semconv attributes are only removed when the request is in ECS mapping mode.
 // In any other mode (header unset or set to a non-ECS value) the original
@@ -673,6 +672,7 @@ func TestConsumeTraces_MessagingAttrsByMappingMode(t *testing.T) {
 	}
 }
 
+// TestSkipEnrichmentLogs tests that logs are only enriched when skipEnrichment is false or when mapping mode is ecs
 func TestSkipEnrichmentLogs(t *testing.T) {
 	testCases := []struct {
 		name           string
