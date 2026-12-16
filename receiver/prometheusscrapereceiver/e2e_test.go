@@ -400,3 +400,23 @@ func TestE2ENativeHistogramStaleness(t *testing.T) {
 		return false
 	}, 15*time.Second, 50*time.Millisecond, "stale marker for native histogram not emitted")
 }
+
+func TestE2EStaticJobsWithoutTargetAllocator(t *testing.T) {
+	tg := newTarget(t, "text/plain; version=0.0.4", "# TYPE a gauge\na 1\n")
+
+	cfg := e2eConfig(t, tg)
+	require.False(t, cfg.TargetAllocator.HasValue())
+	jobs := cfg.PrometheusConfig.ScrapeConfigs
+
+	sink := new(consumertest.MetricsSink)
+	r, err := createMetricsReceiver(context.Background(), receivertest.NewNopSettings(typ), cfg, sink)
+	require.NoError(t, err)
+	require.NoError(t, r.Start(context.Background(), componenttest.NewNopHost()))
+	waitScrapes(t, sink)
+
+	// The configured job is applied and scraped as it was before the target allocator support.
+	requireFound(t, samples(sink), "a", map[string]string{"job": "e2e"})
+	assert.Equal(t, jobs, cfg.PrometheusConfig.ScrapeConfigs, "the receiver configuration was modified")
+
+	require.NoError(t, r.Shutdown(context.Background()))
+}

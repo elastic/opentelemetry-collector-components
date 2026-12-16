@@ -45,10 +45,53 @@ receivers:
 ```
 
 `config` takes the same format as the Prometheus `scrape_configs` section.
-`scrape_configs` or `scrape_config_files` is required. Not supported:
-`remote_write`, `remote_read`, `rule_files`, `alerting`,
-`convert_classic_histograms_to_nhcb` (see [Histograms](#histograms)), the target
-allocator and the API server.
+`scrape_configs`, `scrape_config_files` or a [`target_allocator`](#target-allocator) is
+required. Not supported: `remote_write`, `remote_read`, `rule_files`, `alerting`,
+`convert_classic_histograms_to_nhcb` (see [Histograms](#histograms)) and the API server.
+
+### Target allocator
+
+The receiver can get its scrape jobs and targets from an
+[OpenTelemetry target allocator](https://github.com/open-telemetry/opentelemetry-operator/tree/main/cmd/otel-allocator),
+for example to discover `ServiceMonitor`/`PodMonitor` targets and to spread them across
+the collectors. The `target_allocator` setting is the one of the upstream `prometheusreceiver`
+and has the same behavior:
+
+```yaml
+receivers:
+  prometheusscrape:
+    config:
+      scrape_configs:   # optional, these jobs are scraped next to the ones of the target allocator
+        - job_name: otel-collector
+          scrape_interval: 10s
+          static_configs:
+            - targets: ["0.0.0.0:8888"]
+    target_allocator:
+      endpoint: http://target-allocator-targetallocator:80
+      interval: 30s
+      collector_id: ${env:POD_NAME}
+```
+
+| Setting | Description |
+|---|---|
+| `endpoint` | URL of the target allocator. Required. It also takes the settings of the collector [HTTP client](https://github.com/open-telemetry/opentelemetry-collector/tree/main/config/confighttp#client-configuration) (`tls`, `headers`, `timeout`, `proxy_url`...), which are used to get the list of jobs. Only `tls` and `proxy_url` are also used to get the targets of every job, use `http_sd_config` for anything else. |
+| `interval` | How often the jobs of the target allocator are checked for changes. Must be positive. |
+| `collector_id` | Identifies this collector to the target allocator, which allocates targets to it. It has to be unique per collector, typically the pod name. Required. |
+| `http_sd_config` | Optional. [`http_sd_config`](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#http_sd_config) settings used to get the targets of every job, for example `refresh_interval` (default `30s`). |
+| `http_scrape_config` | Optional. HTTP client settings (`tls_config`, `authorization`...) used to scrape the targets, in the format of Prometheus' `http_client_config`. |
+
+When a `target_allocator` is set, `scrape_configs` are not required, which is what the
+OpenTelemetry operator does: it removes them from the collector configuration. The receiver
+starts once the target allocator has been reached for the first time. Until then it retries with an
+exponential backoff, for up to 15 minutes, after which the receiver fails to start. The `$(SHARD)`
+placeholder in the jobs of the target allocator is replaced by the `SHARD` environment variable
+(`0` if unset).
+
+Jobs of the target allocator have the same limitations as the configured ones. A job that uses
+`convert_classic_histograms_to_nhcb` is skipped with an error in the logs, without affecting the other jobs.
+
+The OpenTelemetry operator looks up the receiver that the target allocator manages by the name
+`prometheus`, so it doesn't recognize a `prometheusscrape` receiver.
 
 ## Data model
 
