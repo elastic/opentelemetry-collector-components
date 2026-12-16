@@ -30,10 +30,12 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -181,7 +183,16 @@ func (m *Manager) sync(ctx context.Context, compareHash uint64, httpClient *http
 	newConfigs := make([]*promconfig.ScrapeConfig, len(m.initialScrapeConfigs))
 	copy(newConfigs, m.initialScrapeConfigs)
 
-	for jobName, scrapeConfig := range scrapeConfigsResponse {
+	// Job names have to be unique, or the Prometheus configuration is rejected as a whole. The statically
+	// configured jobs take precedence over the ones of the target allocator.
+	jobNames := make(map[string]struct{}, len(newConfigs)+len(scrapeConfigsResponse))
+	for _, sc := range newConfigs {
+		jobNames[sc.JobName] = struct{}{}
+	}
+
+	// Go through the jobs in order, so that the one that is kept among duplicates is always the same.
+	for _, jobName := range slices.Sorted(maps.Keys(scrapeConfigsResponse)) {
+		scrapeConfig := scrapeConfigsResponse[jobName]
 		var httpSD promHTTP.SDConfig
 		if m.cfg.HTTPSDConfig == nil {
 			httpSD = promHTTP.SDConfig{}
@@ -217,10 +228,12 @@ func (m *Manager) sync(ctx context.Context, compareHash uint64, httpClient *http
 		}
 
 		// Validate the scrape config and also fill in the defaults from the global config as needed.
+		// A job that is not valid is skipped, so that it doesn't stop the others from being scraped.
 		err = scrapeConfig.Validate(globalCfg)
 		if err != nil {
-			m.settings.Logger.Error("Failed to validate the scrape configuration", zap.Error(err))
-			return 0, err
+			m.settings.Logger.Error("Skipping scrape job from the target allocator: invalid scrape configuration",
+				zap.String("jobName", jobName), zap.Error(err))
+			continue
 		}
 
 		// Custom bucket native histograms can't be represented by this receiver, so statically configured
@@ -231,6 +244,13 @@ func (m *Manager) sync(ctx context.Context, compareHash uint64, httpClient *http
 				zap.String("jobName", jobName))
 			continue
 		}
+
+		if _, ok := jobNames[scrapeConfig.JobName]; ok {
+			m.settings.Logger.Error("Skipping scrape job from the target allocator: a job with the same name already exists",
+				zap.String("jobName", scrapeConfig.JobName))
+			continue
+		}
+		jobNames[scrapeConfig.JobName] = struct{}{}
 
 		newConfigs = append(newConfigs, scrapeConfig)
 	}

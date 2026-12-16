@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -126,12 +125,12 @@ func (cfg *PromConfig) Validate() error {
 			return fmt.Errorf("scrape job %q: convert_classic_histograms_to_nhcb is not supported", sc.JobName)
 		}
 
-		if err := validateHTTPClientConfig(&sc.HTTPClientConfig); err != nil {
+		if err := targetallocator.ValidateHTTPClientConfig(&sc.HTTPClientConfig); err != nil {
 			return err
 		}
 		for _, c := range sc.ServiceDiscoveryConfigs {
 			if c, ok := c.(*kubernetes.SDConfig); ok {
-				if err := validateHTTPClientConfig(&c.HTTPClientConfig); err != nil {
+				if err := targetallocator.ValidateHTTPClientConfig(&c.HTTPClientConfig); err != nil {
 					return err
 				}
 			}
@@ -185,35 +184,5 @@ func reloadPromConfig(dst *PromConfig, src any) error {
 	}
 	copyStaticConfig((*PromConfig)(newCfg), src)
 	*dst = PromConfig(*newCfg)
-	return nil
-}
-
-func validateHTTPClientConfig(cfg *commonconfig.HTTPClientConfig) error {
-	if cfg.Authorization != nil {
-		if err := checkFile(cfg.Authorization.CredentialsFile); err != nil {
-			return fmt.Errorf("error checking authorization credentials file %q: %w", cfg.Authorization.CredentialsFile, err)
-		}
-	}
-	return checkTLSConfig(cfg.TLSConfig)
-}
-
-func checkFile(fn string) error {
-	if fn == "" {
-		return nil
-	}
-	_, err := os.Stat(fn)
-	return err
-}
-
-func checkTLSConfig(tlsConfig commonconfig.TLSConfig) error {
-	if err := checkFile(tlsConfig.CAFile); err != nil {
-		return fmt.Errorf("error checking CA file %q: %w", tlsConfig.CAFile, err)
-	}
-	if err := checkFile(tlsConfig.CertFile); err != nil {
-		return fmt.Errorf("error checking client cert file %q: %w", tlsConfig.CertFile, err)
-	}
-	if err := checkFile(tlsConfig.KeyFile); err != nil {
-		return fmt.Errorf("error checking client key file %q: %w", tlsConfig.KeyFile, err)
-	}
 	return nil
 }

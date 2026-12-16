@@ -428,3 +428,83 @@ func TestManagerSyncEscapesJobAndCollectorID(t *testing.T) {
 		})
 	}
 }
+
+func TestManagerSyncSkipsInvalidJob(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`
+good:
+  job_name: good
+bad:
+  job_name: bad
+  scrape_interval: 10s
+  scrape_timeout: 1m
+`))
+	}))
+	defer server.Close()
+
+	core, logs := observer.New(zapcore.ErrorLevel)
+	settings := receivertest.NewNopSettings(metadata.Type)
+	settings.Logger = zap.New(core)
+
+	cfg := &Config{Interval: 30 * time.Second, CollectorID: "test-collector"}
+	cfg.ClientConfig.Endpoint = server.URL
+	promCfg, err := promconfig.Load("", nil)
+	require.NoError(t, err)
+
+	manager := NewManager(settings, cfg, promCfg)
+	manager.scrapeManager, manager.discoveryManager = newTestManagers(t)
+
+	// The job that is not valid is skipped, without failing the synchronization of the others.
+	_, err = manager.sync(t.Context(), 0, server.Client())
+	require.NoError(t, err)
+
+	require.Len(t, promCfg.ScrapeConfigs, 1)
+	assert.Equal(t, "good", promCfg.ScrapeConfigs[0].JobName)
+	skipped := logs.FilterMessageSnippet("invalid scrape configuration")
+	require.Equal(t, 1, skipped.Len())
+	assert.Equal(t, "bad", skipped.All()[0].ContextMap()["jobName"])
+}
+
+func TestManagerSyncSkipsDuplicateJobName(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// "static" has the name of a configured job, and "a" and "b" have the same job_name.
+		_, _ = w.Write([]byte(`
+static:
+  job_name: static
+a:
+  job_name: same
+b:
+  job_name: same
+`))
+	}))
+	defer server.Close()
+
+	core, logs := observer.New(zapcore.ErrorLevel)
+	settings := receivertest.NewNopSettings(metadata.Type)
+	settings.Logger = zap.New(core)
+
+	cfg := &Config{Interval: 30 * time.Second, CollectorID: "test-collector"}
+	cfg.ClientConfig.Endpoint = server.URL
+	promCfg, err := promconfig.Load(`
+scrape_configs:
+  - job_name: static
+    static_configs:
+      - targets: ["localhost:9100"]
+`, nil)
+	require.NoError(t, err)
+
+	manager := NewManager(settings, cfg, promCfg)
+	manager.scrapeManager, manager.discoveryManager = newTestManagers(t)
+
+	// The duplicates don't block the synchronization: the configured job is kept, and so is one of the other two.
+	_, err = manager.sync(t.Context(), 0, server.Client())
+	require.NoError(t, err)
+
+	require.Len(t, promCfg.ScrapeConfigs, 2)
+	assert.Equal(t, "static", promCfg.ScrapeConfigs[0].JobName)
+	assert.NotEmpty(t, promCfg.ScrapeConfigs[0].ServiceDiscoveryConfigs[0], "the configured job was replaced")
+	_, isStatic := promCfg.ScrapeConfigs[0].ServiceDiscoveryConfigs[0].(discovery.StaticConfig)
+	assert.True(t, isStatic, "the configured job was replaced by the one of the target allocator")
+	assert.Equal(t, "same", promCfg.ScrapeConfigs[1].JobName)
+	assert.Equal(t, 2, logs.FilterMessageSnippet("a job with the same name already exists").Len())
+}

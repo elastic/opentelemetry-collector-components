@@ -86,7 +86,7 @@ func (cfg *PromHTTPClientConfig) Unmarshal(componentParser *confmap.Conf) error 
 
 func (cfg *PromHTTPClientConfig) Validate() error {
 	httpCfg := (*commonconfig.HTTPClientConfig)(cfg)
-	if err := validateHTTPClientConfig(httpCfg); err != nil {
+	if err := ValidateHTTPClientConfig(httpCfg); err != nil {
 		return err
 	}
 	// Prometheus UnmarshalYaml implementation by default calls Validate,
@@ -94,7 +94,9 @@ func (cfg *PromHTTPClientConfig) Validate() error {
 	return httpCfg.Validate()
 }
 
-func validateHTTPClientConfig(cfg *commonconfig.HTTPClientConfig) error {
+// ValidateHTTPClientConfig checks that the files referenced by the HTTP client configuration exist.
+// It is shared with the validation of the scrape jobs of the receiver configuration.
+func ValidateHTTPClientConfig(cfg *commonconfig.HTTPClientConfig) error {
 	if cfg.Authorization != nil {
 		if err := checkFile(cfg.Authorization.CredentialsFile); err != nil {
 			return fmt.Errorf("error checking authorization credentials file %q: %w", cfg.Authorization.CredentialsFile, err)
@@ -117,6 +119,9 @@ func checkFile(fn string) error {
 }
 
 func checkTLSConfig(tlsConfig commonconfig.TLSConfig) error {
+	if err := checkFile(tlsConfig.CAFile); err != nil {
+		return fmt.Errorf("error checking CA file %q: %w", tlsConfig.CAFile, err)
+	}
 	if err := checkFile(tlsConfig.CertFile); err != nil {
 		return fmt.Errorf("error checking client cert file %q: %w", tlsConfig.CertFile, err)
 	}
