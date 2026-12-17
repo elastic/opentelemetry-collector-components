@@ -19,6 +19,7 @@ package entityanalyticsreceiver // import "github.com/elastic/opentelemetry-coll
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -107,44 +108,92 @@ func (r *entityAnalyticsReceiver) Shutdown(_ context.Context) error {
 	return nil
 }
 
-// run drives the sync loop with a single ticker at UpdateInterval.
-// At each tick, a full sync is performed if the last successful full
-// sync is older than SyncInterval (or has never happened); otherwise
-// an incremental sync runs. This is self-healing: a failed full sync
-// leaves lastFullSyncAt at its zero value, so every subsequent tick
-// retries a full sync until one succeeds. Note that under persistent
-// full-sync failure, retries occur at UpdateInterval cadence, not at
-// SyncInterval.
+// run drives the sync loop. Full syncs run on their own timer, starting
+// at once, and incremental syncs on a ticker at UpdateInterval, but only
+// once a full sync has been committed, so IncrementalSync never runs
+// against unestablished state. The ticker restarts after each full sync,
+// so an incremental sync does not follow one at once.
 func (r *entityAnalyticsReceiver) run(ctx context.Context, store entcollect.Store, provider entcollect.Provider, log *slog.Logger) {
 	defer r.wg.Done()
 
 	pub := newPublisher(r.consumer, r.cfg.Provider, metadata.ScopeName, r.buildVersion)
 
-	var lastFullSyncAt time.Time
-	if r.doSync(ctx, store, provider, pub, log, true) {
-		lastFullSyncAt = time.Now()
-	}
-
+	sched := fullSchedule{interval: r.cfg.SyncInterval, initialRetry: r.cfg.UpdateInterval}
+	fullTimer := time.NewTimer(0)
+	defer fullTimer.Stop()
 	ticker := time.NewTicker(r.cfg.UpdateInterval)
 	defer ticker.Stop()
 
+	fullSync := func() {
+		err := r.doSync(ctx, store, provider, pub, log, true)
+		fullTimer.Reset(sched.next(err))
+		ticker.Reset(r.cfg.UpdateInterval)
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-fullTimer.C:
+			fullSync()
 		case <-ticker.C:
-			full := lastFullSyncAt.IsZero() || time.Since(lastFullSyncAt) >= r.cfg.SyncInterval
-			if r.doSync(ctx, store, provider, pub, log, full) && full {
-				lastFullSyncAt = time.Now()
+			// The full timer and a tick often fall due together, since
+			// the first retry wait and usually SyncInterval are
+			// multiples of UpdateInterval. The full sync goes first.
+			select {
+			case <-fullTimer.C:
+				fullSync()
+				continue
+			default:
+			}
+			if sched.committed {
+				_ = r.doSync(ctx, store, provider, pub, log, false)
 			}
 		}
 	}
 }
 
-// doSync runs one sync (full or incremental) and commits the buffer
-// on success. It returns true if both the sync and the commit
-// succeeded, false otherwise.
-func (r *entityAnalyticsReceiver) doSync(ctx context.Context, store entcollect.Store, provider entcollect.Provider, pub entcollect.Publisher, log *slog.Logger, full bool) bool {
+// fullSchedule decides how long to wait before the next full sync.
+type fullSchedule struct {
+	interval     time.Duration // between full syncs that are committed
+	initialRetry time.Duration // before retrying the first failure
+
+	committed bool          // a full sync has been committed
+	retry     time.Duration // the last wait after a failed full sync
+}
+
+// next records the result of a full sync, as returned by doSync, and
+// returns the wait before the next one. After a committed sync, complete
+// or not, it is the interval, and the retry wait starts again. After a
+// failed sync, it is initialRetry, doubling after each further failure,
+// up to the interval, so a full sync that keeps failing does not run at
+// every incremental sync.
+func (s *fullSchedule) next(err error) time.Duration {
+	if err == nil || incomplete(err) {
+		s.committed = true
+		s.retry = 0
+		return s.interval
+	}
+	if s.retry == 0 {
+		s.retry = s.initialRetry
+	} else {
+		s.retry *= 2
+	}
+	s.retry = min(s.retry, s.interval)
+	return s.retry
+}
+
+// doSync runs one sync (full or incremental) and commits the buffer if
+// the sync succeeded or was incomplete. It returns nil if the sync
+// succeeded and was committed, an *entcollect.IncompleteError if it was
+// incomplete and committed, and any other error if nothing was
+// committed.
+//
+// An incomplete sync finished but could not collect some data, which is
+// fetched again no sooner than the next full sync. Its changes must still
+// be committed: some providers have already published deletions whose
+// state they leave for the caller to save, and a sync with a lasting
+// enrichment failure would otherwise never be committed.
+func (r *entityAnalyticsReceiver) doSync(ctx context.Context, store entcollect.Store, provider entcollect.Provider, pub entcollect.Publisher, log *slog.Logger, full bool) error {
 	kind := "full"
 	if !full {
 		kind = "incremental"
@@ -158,15 +207,26 @@ func (r *entityAnalyticsReceiver) doSync(ctx context.Context, store entcollect.S
 	} else {
 		err = provider.IncrementalSync(ctx, buf, pub, log)
 	}
-	if err != nil {
+	if err != nil && !incomplete(err) {
 		buf.Discard()
 		r.logger.Error("sync failed", zap.String("kind", kind), zap.Error(err))
-		return false
+		return err
 	}
-	if err := buf.Commit(); err != nil {
-		r.logger.Error("committing sync state", zap.String("kind", kind), zap.Error(err))
-		return false
+	if cerr := buf.Commit(); cerr != nil {
+		r.logger.Error("committing sync state", zap.String("kind", kind), zap.Error(cerr))
+		return cerr
+	}
+	if err != nil {
+		r.logger.Warn("sync incomplete", zap.String("kind", kind), zap.Error(err))
+		return err
 	}
 	r.logger.Info("sync complete", zap.String("kind", kind))
-	return true
+	return nil
+}
+
+// incomplete reports whether err is an *entcollect.IncompleteError: the
+// sync finished, but some data could not be collected.
+func incomplete(err error) bool {
+	var ie *entcollect.IncompleteError
+	return errors.As(err, &ie)
 }

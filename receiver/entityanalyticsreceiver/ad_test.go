@@ -38,25 +38,26 @@ import (
 //     sentinel values via a confmap.Conf; adProvider must return no error,
 //     confirming that credentials and optional fields are wired through.
 func TestADProviderConfigRoundTrip(t *testing.T) {
-	const wantTotal = 15
+	const wantTotal = 16
 	if got := reflect.TypeOf(ecad.Config{}).NumField(); got != wantTotal {
 		t.Fatalf("ecad.Config has %d exported fields, want %d; "+
 			"update adLocalConf inside adProvider and this test", got, wantTotal)
 	}
 
 	cfg := confmap.NewFromStringMap(map[string]any{
-		"ad_url":               "ldap://dc.example.com",
-		"ad_base_dn":           "DC=example,DC=com",
-		"ad_user":              "cn=admin,dc=example,dc=com",
-		"ad_password":          "secret",
-		"dataset":              "users",
-		"user_query":           "(&(objectCategory=person))",
-		"device_query":         "(&(objectClass=computer))",
-		"include_empty_groups": true,
-		"user_attributes":      []string{"cn", "mail"},
-		"group_attributes":     []string{"cn"},
-		"ad_paging_size":       500,
-		"idset_shards":         32,
+		"ad_url":                     "ldap://dc.example.com",
+		"ad_base_dn":                 "DC=example,DC=com",
+		"ad_user":                    "cn=admin,dc=example,dc=com",
+		"ad_password":                "secret",
+		"dataset":                    "users",
+		"user_query":                 "(&(objectCategory=person))",
+		"device_query":               "(&(objectClass=computer))",
+		"include_empty_groups":       true,
+		"user_attributes":            []string{"cn", "mail"},
+		"group_attributes":           []string{"cn"},
+		"preserve_group_member_list": true,
+		"ad_paging_size":             500,
+		"idset_shards":               32,
 	})
 
 	_, err := adProvider(cfg)

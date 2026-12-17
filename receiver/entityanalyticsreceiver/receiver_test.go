@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -197,6 +198,139 @@ func TestSelfHealingAfterFailedFullSync(t *testing.T) {
 	require.GreaterOrEqual(t, len(calls), 2)
 	assert.Equal(t, "full", calls[0], "first call must be full")
 	assert.Equal(t, "full", calls[1], "second call must also be full because the first full sync failed")
+}
+
+// TestIncompleteFullSyncCommitted verifies that a full sync that returns
+// an IncompleteError is committed, is not retried early, and is followed
+// by incremental syncs.
+func TestIncompleteFullSyncCommitted(t *testing.T) {
+	const name = "test_incomplete"
+
+	prov := &recordingProvider{fullErr: &entcollect.IncompleteError{Err: errors.New("enrichment failed")}}
+	Register(name, func(_ *confmap.Conf) (entcollect.Provider, error) { return prov, nil })
+	t.Cleanup(func() { unregister(name) })
+
+	cfg := &Config{
+		Provider:       name,
+		StorageID:      "elasticsearch_storage",
+		SyncInterval:   time.Hour,
+		UpdateInterval: 10 * time.Millisecond,
+	}
+	store := newMemoryStore()
+	rcvr := newReceiver(nopSettings(), cfg, &consumertest.LogsSink{})
+	require.NoError(t, rcvr.Start(t.Context(), testHost(name, store)))
+
+	require.Eventually(t, func() bool {
+		return prov.callCount() >= 3
+	}, 5*time.Second, 5*time.Millisecond)
+	require.NoError(t, rcvr.Shutdown(t.Context()))
+
+	calls := prov.calls()
+	assert.Equal(t, "full", calls[0], "first call must be full")
+	for i, c := range calls[1:] {
+		assert.Equal(t, "incremental", c, "call %d: an incomplete full sync must not be retried before sync_interval", i+1)
+	}
+	var full bool
+	assert.NoError(t, store.Get("full", &full), "an incomplete sync's state must be committed")
+	assert.True(t, full, "committed state has the wrong value")
+}
+
+// TestIncompleteFullSyncCommitFailure verifies that when an incomplete
+// full sync cannot be committed, it is treated as a failed full sync
+// and retried, not as an incomplete one.
+func TestIncompleteFullSyncCommitFailure(t *testing.T) {
+	const name = "test_incomplete_commitfail"
+
+	prov := &recordingProvider{fullErr: &entcollect.IncompleteError{Err: errors.New("enrichment failed")}}
+	Register(name, func(_ *confmap.Conf) (entcollect.Provider, error) { return prov, nil })
+	t.Cleanup(func() { unregister(name) })
+
+	cfg := &Config{
+		Provider:       name,
+		StorageID:      "elasticsearch_storage",
+		SyncInterval:   time.Hour,
+		UpdateInterval: 10 * time.Millisecond,
+	}
+	store := &failingSetStore{memoryStore: newMemoryStore()}
+	rcvr := newReceiver(nopSettings(), cfg, &consumertest.LogsSink{})
+	require.NoError(t, rcvr.Start(t.Context(), testHost(name, store)))
+	t.Cleanup(func() { require.NoError(t, rcvr.Shutdown(context.Background())) })
+
+	require.Eventually(t, func() bool {
+		return prov.callCount() >= 2
+	}, 5*time.Second, 5*time.Millisecond)
+
+	calls := prov.calls()
+	assert.Equal(t, []string{"full", "full"}, calls[:2], "a full sync whose commit failed must be retried")
+}
+
+// TestFailedFullSyncBackoff verifies that a full sync that keeps failing
+// is retried with a growing wait rather than at every tick, and that no
+// incremental sync runs before a full sync has been committed.
+func TestFailedFullSyncBackoff(t *testing.T) {
+	const name = "test_backoff"
+
+	prov := &recordingProvider{failFullN: math.MaxInt}
+	Register(name, func(_ *confmap.Conf) (entcollect.Provider, error) { return prov, nil })
+	t.Cleanup(func() { unregister(name) })
+
+	// With waits of 10, 20, 40, 80, 80... ms, about 6 full syncs start
+	// in 300ms, against 30 ticks.
+	cfg := &Config{
+		Provider:       name,
+		StorageID:      "elasticsearch_storage",
+		SyncInterval:   80 * time.Millisecond,
+		UpdateInterval: 10 * time.Millisecond,
+	}
+	rcvr := newReceiver(nopSettings(), cfg, &consumertest.LogsSink{})
+	require.NoError(t, rcvr.Start(t.Context(), testHost(name, newMemoryStore())))
+	time.Sleep(300 * time.Millisecond)
+	require.NoError(t, rcvr.Shutdown(t.Context()))
+
+	calls := prov.calls()
+	assert.GreaterOrEqual(t, len(calls), 3, "full sync should be retried")
+	assert.LessOrEqual(t, len(calls), 10, "full sync should back off, got %d calls", len(calls))
+	for i, c := range calls {
+		assert.Equal(t, "full", c, "call %d: no incremental sync may run before a full sync is committed", i)
+	}
+}
+
+// TestFullSchedule verifies the wait before each full sync: the interval
+// after a committed sync, complete or not, and after a failure a retry
+// wait that starts at initialRetry, doubles up to the interval, and
+// starts again after a committed sync.
+func TestFullSchedule(t *testing.T) {
+	const (
+		initial  = time.Minute
+		interval = 5 * time.Minute
+	)
+	failed := errors.New("full sync failed")
+	incompleteErr := &entcollect.IncompleteError{Err: errors.New("enrichment failed")}
+
+	s := fullSchedule{interval: interval, initialRetry: initial}
+	for i, step := range []struct {
+		err           error
+		wantWait      time.Duration
+		wantCommitted bool
+	}{
+		{err: failed, wantWait: initial},
+		{err: failed, wantWait: 2 * initial},
+		{err: failed, wantWait: 4 * initial},
+		{err: failed, wantWait: interval},
+		{err: failed, wantWait: interval},
+		{err: nil, wantWait: interval, wantCommitted: true},
+		{err: failed, wantWait: initial, wantCommitted: true},
+		{err: failed, wantWait: 2 * initial, wantCommitted: true},
+		{err: incompleteErr, wantWait: interval, wantCommitted: true},
+		{err: failed, wantWait: initial, wantCommitted: true},
+	} {
+		got := s.next(step.err)
+		assert.Equal(t, step.wantWait, got, "step %d (%v): wait", i, step.err)
+		assert.Equal(t, step.wantCommitted, s.committed, "step %d (%v): committed", i, step.err)
+	}
+
+	s = fullSchedule{interval: interval, initialRetry: 10 * time.Minute}
+	assert.Equal(t, interval, s.next(failed), "the first retry wait must not exceed the interval")
 }
 
 func TestShutdownCancelsSync(t *testing.T) {
@@ -484,18 +618,27 @@ func (n *notRegistryExtension) Start(context.Context, component.Host) error { re
 func (n *notRegistryExtension) Shutdown(context.Context) error              { return nil }
 
 // recordingProvider records the kind of each sync call ("full" or
-// "incremental") and fails the first failFullN full sync calls.
+// "incremental") and fails the first failFullN full sync calls. If
+// fullErr is set, every full sync sets the key "full" in its store and
+// then returns fullErr.
 type recordingProvider struct {
 	mu         sync.Mutex
 	callsLog   []string
 	fullErrors int
 	failFullN  int
+	fullErr    error
 }
 
-func (p *recordingProvider) FullSync(context.Context, entcollect.Store, entcollect.Publisher, *slog.Logger) error {
+func (p *recordingProvider) FullSync(_ context.Context, store entcollect.Store, _ entcollect.Publisher, _ *slog.Logger) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.callsLog = append(p.callsLog, "full")
+	if p.fullErr != nil {
+		if err := store.Set("full", true); err != nil {
+			return err
+		}
+		return p.fullErr
+	}
 	if p.fullErrors < p.failFullN {
 		p.fullErrors++
 		return errors.New("full sync failed")

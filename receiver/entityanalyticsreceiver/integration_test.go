@@ -455,13 +455,19 @@ func waitForLogsOrSyncError(t *testing.T, sink *consumertest.LogsSink, observed 
 // sink before the sync that published them commits, so a test that
 // shuts the receiver down and then relies on the persisted state must
 // wait for this; otherwise Shutdown can cancel the sync mid-flight and
-// its state is discarded.
+// its state is discarded. An incomplete sync is committed but never
+// logs "sync complete", so it fails the wait at once, as a failed sync
+// does.
 func waitForSyncComplete(t *testing.T, observed *observer.ObservedLogs, n int, timeout time.Duration) {
 	t.Helper()
 	deadline := time.After(timeout)
 	for {
 		if observed.FilterMessage("sync complete").Len() >= n {
 			return
+		}
+		if entries := observed.FilterMessage("sync incomplete").All(); len(entries) != 0 {
+			t.Fatalf("receiver reported an incomplete sync while waiting for %d completed syncs: %v\nreceiver logs:\n%s",
+				n, entries[0].ContextMap()["error"], formatObservedLogs(observed))
 		}
 		if entry, ok := firstSyncError(observed); ok {
 			t.Fatalf("receiver reported %q while waiting for %d completed syncs: %v\nreceiver logs:\n%s",
