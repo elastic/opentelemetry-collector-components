@@ -20,6 +20,7 @@ package loadgenreceiver // import "github.com/elastic/opentelemetry-collector-co
 import (
 	"io"
 	"os"
+	"strings"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -41,8 +42,9 @@ func openJSONLFile(fileConfig JsonlFile) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	if fileConfig.Compression == compressionZSTD {
-		r, err := zstd.NewReader(f)
+	if fileConfig.Compression == compressionZSTD || (fileConfig.Compression == "" &&
+		(strings.HasSuffix(fileConfig.Path, ".zst") || strings.HasSuffix(fileConfig.Path, ".zstd"))) {
+		r, err := zstd.NewReader(f, zstd.WithDecoderConcurrency(1))
 		if err != nil {
 			_ = f.Close()
 			return nil, err

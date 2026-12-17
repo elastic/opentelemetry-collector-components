@@ -90,7 +90,7 @@ func TestTracesGenerator_MaxBufferSizeAttr(t *testing.T) {
 			if maxBufferSize == 0 {
 				require.NoError(t, err)
 			} else {
-				require.EqualError(t, err, bufio.ErrTooLong.Error())
+				require.ErrorIs(t, err, bufio.ErrTooLong)
 			}
 		})
 	}
