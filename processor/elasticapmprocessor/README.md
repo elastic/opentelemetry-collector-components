@@ -26,6 +26,8 @@ The processor configuration embeds all configuration options from [enrichments c
 
 The resource enrichment config also includes `resource.default_deployment_environment.enabled`. This controls the fallback `deployment.environment=unset` behavior separately from `resource.deployment_environment.enabled`, which still handles copying `deployment.environment.name` to `deployment.environment`. The fallback is only applied for ECS mapping mode.
 
+The trace enrichment config includes `elastic_transaction.remove_messaging.enabled` and `elastic_span.remove_messaging.enabled`. These control whether the messaging semantic convention attributes (for example `messaging.system` and `messaging.destination.name`) are removed once the Elastic fields have been derived from them. They are only respected for ECS mapping mode. In any other mapping mode the messaging attributes are always retained, regardless of these settings.
+
 ### Enable all enrichments
 
 ```yaml

@@ -25,9 +25,69 @@ import (
 
 	"github.com/elastic/opentelemetry-collector-components/processor/elasticapmprocessor/internal/enrichments/config"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/pkg/golden"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
+	"go.opentelemetry.io/collector/pdata/ptrace"
 )
+
+// TestTraceEnricherMessagingAttrs asserts that the messaging semconv attributes
+// are only removed by the ECS enrichers. Outside of ECS mapping mode the
+// original attributes must be retained alongside the derived Elastic ones.
+func TestTraceEnricherMessagingAttrs(t *testing.T) {
+	messagingAttrs := map[string]string{
+		"messaging.system":           "kafka",
+		"messaging.operation.name":   "publish",
+		"messaging.destination.name": "TestTopic",
+	}
+
+	for _, tc := range []struct {
+		name     string
+		enricher TraceEnricher
+		retained bool
+	}{
+		{name: "default", enricher: NewDefaultTraceEnricher(config.Enabled()), retained: true},
+		{name: "ecs_otel", enricher: NewOTelTraceEnricher(config.Enabled(), false), retained: false},
+		{name: "ecs_apm", enricher: NewAPMTraceEnricher(config.Enabled(), false), retained: false},
+	} {
+		for _, event := range []struct {
+			name         string
+			parentSpanID pcommon.SpanID
+			queueNameKey string
+		}{
+			{name: "transaction", queueNameKey: "transaction.message.queue.name"},
+			{name: "span", parentSpanID: pcommon.SpanID{1}, queueNameKey: "span.message.queue.name"},
+		} {
+			t.Run(tc.name+"/"+event.name, func(t *testing.T) {
+				rs := ptrace.NewTraces().ResourceSpans().AppendEmpty()
+				span := rs.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+				span.SetSpanID(pcommon.SpanID{2})
+				span.SetParentSpanID(event.parentSpanID)
+				for k, v := range messagingAttrs {
+					span.Attributes().PutStr(k, v)
+				}
+
+				tc.enricher.EnrichResourceSpans(context.Background(), rs)
+
+				// The derived Elastic attribute is set regardless of the mode.
+				queueName, ok := span.Attributes().Get(event.queueNameKey)
+				require.True(t, ok, "%s must be set", event.queueNameKey)
+				assert.Equal(t, "TestTopic", queueName.Str())
+
+				for k, v := range messagingAttrs {
+					actual, ok := span.Attributes().Get(k)
+					if !tc.retained {
+						assert.False(t, ok, "%s must be removed", k)
+						continue
+					}
+					if assert.True(t, ok, "%s must be retained", k) {
+						assert.Equal(t, v, actual.Str())
+					}
+				}
+			})
+		}
+	}
+}
 
 func BenchmarkEnrich(b *testing.B) {
 	traceFile := filepath.Join("testdata", "trace.yaml")
