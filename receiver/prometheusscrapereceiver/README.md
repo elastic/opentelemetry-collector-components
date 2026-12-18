@@ -91,7 +91,21 @@ Jobs of the target allocator have the same limitations as the configured ones. A
 `convert_classic_histograms_to_nhcb` is skipped with an error in the logs, without affecting the other jobs.
 
 The OpenTelemetry operator looks up the receiver that the target allocator manages by the name
-`prometheus`, so it doesn't recognize a `prometheusscrape` receiver.
+`prometheus`, so it doesn't recognize a `prometheusscrape` receiver. To use this receiver with the
+operator, for example with the kube-stack Helm chart, configure it under the `prometheus` name with
+`passthrough: true`, using the [`prometheus` receiver](../prometheusreceiver) of this repository, which
+wraps this receiver in that mode:
+
+```yaml
+receivers:
+  prometheus:
+    passthrough: true
+    config:
+      scrape_configs: []   # the operator moves the scrape configs to the target allocator
+```
+
+Options of the upstream `prometheusreceiver` that this receiver doesn't have, like `api_server`, are
+rejected in that mode.
 
 ## Data model
 
