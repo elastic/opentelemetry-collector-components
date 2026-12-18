@@ -34,8 +34,15 @@ import (
 
 // NewFactory creates a new prometheusscrape receiver factory.
 func NewFactory() receiver.Factory {
+	return NewFactoryWithType(metadata.Type)
+}
+
+// NewFactoryWithType creates a receiver factory identical to the one of NewFactory but registered under the
+// given component type. It allows other components to embed this receiver under their own type, as a factory
+// only creates receivers whose ID has the type of the factory.
+func NewFactoryWithType(componentType component.Type) receiver.Factory {
 	return receiver.NewFactory(
-		metadata.Type,
+		componentType,
 		createDefaultConfig,
 		receiver.WithMetrics(createMetricsReceiver, metadata.MetricsStability),
 	)
