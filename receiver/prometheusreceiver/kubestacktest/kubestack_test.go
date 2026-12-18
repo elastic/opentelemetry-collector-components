@@ -40,12 +40,20 @@ const (
 	image       = "prometheus-wrapper-e2e:test"
 	chartRepo   = "https://open-telemetry.github.io/opentelemetry-helm-charts"
 	chartName   = "opentelemetry-kube-stack"
-	chartVer    = "0.16.0" // the version the EDOT kube-stack values are tested with
+	chartVer    = "0.29.1" // the pinned chart version; the scheduled CI run overrides it with the latest one
 	releaseName = "ks"
 )
 
 // leOne matches the bucket boundary of 1 as the endpoint receives it, which the target may expose as 1 or 1.0.
 var leOne = regexp.MustCompile(`-> le: Str\(1(\.0)?\)`)
+
+// chartVersion is the kube-stack chart version to install: KUBESTACK_CHART_VERSION if set, otherwise the pinned one.
+func chartVersion() string {
+	if v := os.Getenv("KUBESTACK_CHART_VERSION"); v != "" {
+		return v
+	}
+	return chartVer
+}
 
 type env struct {
 	kubeconfig string
@@ -99,8 +107,10 @@ func buildImage(t *testing.T, e *env) {
 	root, err := filepath.Abs("../../..")
 	require.NoError(t, err)
 	// Resolve the builder for the host first, as only the collector it generates is built for linux.
-	builder := strings.TrimSpace(e.run(t, 10*time.Minute, "go", "tool", "-C", filepath.Join(root, "internal", "tools"),
-		"-n", "go.opentelemetry.io/collector/cmd/builder"))
+	// The output also has the downloads of a cold module cache, the path of the builder is the last line.
+	resolved := strings.Split(strings.TrimSpace(e.run(t, 10*time.Minute, "go", "tool", "-C", filepath.Join(root, "internal", "tools"),
+		"-n", "go.opentelemetry.io/collector/cmd/builder")), "\n")
+	builder := strings.TrimSpace(resolved[len(resolved)-1])
 	out, err := e.exec(20*time.Minute, build, builder, "--config", mustAbs(t, "testdata/manifest.yaml"),
 		"--output-path", mustAbs(t, "_build"))
 	require.NoErrorf(t, err, "building the collector:\n%s", out)
@@ -140,7 +150,7 @@ func cluster(t *testing.T, e *env) {
 func installKubeStack(t *testing.T, e *env) {
 	t.Helper()
 	args := []string{
-		"upgrade", "--install", releaseName, chartName, "--repo", chartRepo, "--version", chartVer,
+		"upgrade", "--install", releaseName, chartName, "--repo", chartRepo, "--version", chartVersion(),
 		"-f", "testdata/values.yaml", "--wait", "--timeout", "10m",
 	}
 	// The operator webhook may not be ready when the collectors are created on a fresh install.
