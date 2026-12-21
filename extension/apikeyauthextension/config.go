@@ -352,14 +352,18 @@ func (cfg *Config) Validate() error {
 	if err := validateDynamicResourceKeys("application_privileges", cfg.ApplicationPrivileges, keyMetadataSet); err != nil {
 		return err
 	}
+	firstHasID := len(cfg.AnyOf) > 0 && cfg.AnyOf[0].ID != ""
 	seenIDs := make(map[string]struct{}, len(cfg.AnyOf))
-	firstMissingID := -1
 	for i, set := range cfg.AnyOf {
-		if set.ID == "" {
-			if firstMissingID == -1 {
-				firstMissingID = i
+		hasID := set.ID != ""
+		if hasID != firstHasID {
+			missingIDIndex := i
+			if hasID {
+				missingIDIndex = 0
 			}
-		} else {
+			return fmt.Errorf("any_of::%d::id: IDs must be set on all alternatives or omitted from all", missingIDIndex)
+		}
+		if hasID {
 			if !privilegeSetIDPattern.MatchString(set.ID) {
 				return fmt.Errorf("any_of::%d::id: %q must match [a-z0-9_]+", i, set.ID)
 			}
@@ -373,9 +377,6 @@ func (cfg *Config) Validate() error {
 		if err := validateDynamicResourceKeys(path, set.ApplicationPrivileges, keyMetadataSet); err != nil {
 			return err
 		}
-	}
-	if len(seenIDs) > 0 && firstMissingID >= 0 {
-		return fmt.Errorf("any_of::%d::id: IDs must be set on all alternatives or omitted from all", firstMissingID)
 	}
 	return nil
 }
