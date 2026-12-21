@@ -1,0 +1,47 @@
+name: prometheusreceiver-e2e
+
+# End-to-end test of the prometheus wrapper receiver with the OpenTelemetry operator target allocator,
+# deployed with the opentelemetry-kube-stack Helm chart in a kind cluster.
+on:
+  pull_request:
+    paths:
+      - "receiver/prometheusreceiver/**"
+      - "receiver/prometheusscrapereceiver/**"
+      - ".go-version"
+      - ".github/workflows/prometheusreceiver-e2e.yml"
+  merge_group:
+  # Weekly run against the latest kube-stack chart, to catch drift from the version pinned in the test.
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  kubestack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: .go-version
+          check-latest: true
+      # docker, kind, helm and kubectl are preinstalled on ubuntu-latest runners.
+      - name: Run the kube-stack e2e test
+        working-directory: receiver/prometheusreceiver/kubestacktest
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "schedule" ]; then
+            KUBESTACK_CHART_VERSION="$(helm show chart opentelemetry-kube-stack --repo https://open-telemetry.github.io/opentelemetry-helm-charts | awk '/^version:/ {print $2}')"
+            test -n "${KUBESTACK_CHART_VERSION}"
+            export KUBESTACK_CHART_VERSION
+            echo "Testing against the latest kube-stack chart ${KUBESTACK_CHART_VERSION}"
+          fi
+          make kubestack-test
