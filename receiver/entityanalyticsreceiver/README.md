@@ -36,18 +36,40 @@ The receiver resolves an `entcollect.Registry` from a storage extension
 This avoids a compile-time dependency on beats. Provider implementations
 register themselves at init time via blank imports.
 
-On startup, the receiver runs an immediate full sync, then enters a
-timer loop alternating between full syncs (default: every 24 hours) and
-incremental syncs (default: every 15 minutes). Each sync writes provider
+On startup, the receiver runs an immediate full sync, then runs full
+syncs (default: every 24 hours) and, between them, incremental syncs
+(default: every 15 minutes). Each sync writes provider
 state into a buffer; the buffer is committed on success and discarded on
-error.
+error. A sync that finishes but could not collect some data, for example
+because an enrichment request kept failing, returns an
+`entcollect.IncompleteError`. Its buffer is committed and the receiver
+logs a warning. The missing data is fetched again no sooner than the
+next full sync, so an incomplete full sync is not retried early.
+
+A failed full sync is retried after `update_interval`, and the wait
+doubles after each further failure, up to `sync_interval`. Incremental
+syncs run only after a full sync has been committed.
+
+The `activedirectory`, `jamf` and `okta` providers find deletions by
+comparing the entities a full sync lists with those the previous one
+listed. So that a listing that comes back empty by mistake, for example
+because of a malformed response, is not reported as the deletion of
+every entity, a full sync that lists no users, or no devices, where the
+previous one listed more than one, reports no deletions of that kind.
+For `activedirectory` and `okta` the other kind's changes are kept and
+the sync is incomplete; for `jamf` the sync fails. If every entity of a
+kind really was removed, or a configuration change means a query now
+matches none, this happens on every full sync until the stored state
+for that kind is cleared. To remove every entity of a kind on purpose,
+remove all but one, let a full sync run, and then remove the last one:
+a kind with a single entity is allowed to come back empty.
 
 ## Configuration
 
 ```yaml
 receivers:
   entity_analytics:
-    provider: "entra_id"
+    provider: "azure-ad"
     storage: "elasticsearch_storage"
     sync_interval: 24h
     update_interval: 15m

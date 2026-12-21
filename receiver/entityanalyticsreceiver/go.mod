@@ -3,7 +3,7 @@ module github.com/elastic/opentelemetry-collector-components/receiver/entityanal
 go 1.26.0
 
 require (
-	github.com/elastic/entcollect v0.0.0-20260706024408-4a12ea00f54d
+	github.com/elastic/entcollect v0.0.0-20261207071527-f37c41f430b4
 	github.com/elastic/go-elasticsearch/v8 v8.19.7
 	github.com/jimlambrt/gldap v0.1.14
 	github.com/stretchr/testify v1.12.1
