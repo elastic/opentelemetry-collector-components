@@ -18,12 +18,9 @@
 package loadgenreceiver // import "github.com/elastic/opentelemetry-collector-components/receiver/loadgenreceiver"
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	_ "embed"
 	"errors"
-	"io"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -47,7 +44,7 @@ type metricsGenerator struct {
 	cfg    *Config
 	logger *zap.Logger
 
-	samples *list.LoopingList[pmetric.Metrics]
+	samples *replaySource[pmetric.Metrics]
 
 	stats   Stats
 	statsMu sync.Mutex
@@ -67,43 +64,11 @@ func createMetricsReceiver(
 	set receiver.Settings,
 	config component.Config,
 	consumer consumer.Metrics,
-) (_ receiver.Metrics, err error) {
+) (receiver.Metrics, error) {
 	genConfig := config.(*Config)
-
 	parser := pmetric.JSONUnmarshaler{}
-	var sampleMetrics io.Reader = bytes.NewReader(demoMetrics)
-
-	if genConfig.Metrics.Path != "" {
-		var rc io.ReadCloser
-		rc, err = openJSONLFile(genConfig.Metrics.JsonlFile)
-		if err != nil {
-			return nil, err
-		}
-		defer func() {
-			if closeErr := rc.Close(); closeErr != nil && err == nil {
-				err = closeErr
-			}
-		}()
-		sampleMetrics = rc
-	}
-
-	maxBufferSize := genConfig.Metrics.MaxBufferSize
-	if maxBufferSize == 0 {
-		maxBufferSize = maxScannerBufSize
-	}
-
-	var items []pmetric.Metrics
-	scanner := bufio.NewScanner(sampleMetrics)
-	scanner.Buffer(make([]byte, 0, maxBufferSize), maxBufferSize)
-	for scanner.Scan() {
-		metricBytes := scanner.Bytes()
-		lineMetrics, err := parser.UnmarshalMetrics(metricBytes)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, lineMetrics)
-	}
-	if err := scanner.Err(); err != nil {
+	samples, err := newReplaySource(genConfig.Metrics.JsonlFile, genConfig.Metrics.SignalConfig, demoMetrics, parser.UnmarshalMetrics)
+	if err != nil {
 		return nil, err
 	}
 
@@ -111,7 +76,7 @@ func createMetricsReceiver(
 		cfg:      genConfig,
 		logger:   set.Logger,
 		consumer: consumer,
-		samples:  list.NewLoopingList(items, genConfig.Metrics.MaxReplay),
+		samples:  samples,
 	}, nil
 }
 
@@ -137,8 +102,10 @@ func (ar *metricsGenerator) Start(ctx context.Context, _ component.Host) error {
 					// See https://github.com/open-telemetry/opentelemetry-collector/blob/461a3558086a03ab13ea121d12e28e185a1c79b0/internal/fanoutconsumer/logs.go#L70
 					next = pmetric.NewMetrics()
 				}
-				err := ar.nextMetrics(next)
-				if errors.Is(err, list.ErrLoopLimitReached) {
+				if err := ar.nextMetrics(next); err != nil {
+					if !errors.Is(err, list.ErrLoopLimitReached) {
+						ar.logger.Error("File replay stopped", zap.Error(err))
+					}
 					return
 				}
 				// For graceful shutdown, use ctx instead of startCtx to shield Consume* from context canceled
@@ -162,12 +129,15 @@ func (ar *metricsGenerator) Start(ctx context.Context, _ component.Host) error {
 			}
 		}()
 	}
-	go func() {
-		ar.inflightConcurrency.Wait()
-		if ar.cfg.Metrics.doneCh != nil {
-			ar.cfg.Metrics.doneCh <- ar.stats
-		}
-	}()
+	if doneCh := ar.cfg.Metrics.doneCh; doneCh != nil {
+		go func() {
+			ar.inflightConcurrency.Wait()
+			select {
+			case doneCh <- ar.stats:
+			case <-startCtx.Done():
+			}
+		}()
+	}
 	return nil
 }
 
@@ -176,17 +146,15 @@ func (ar *metricsGenerator) Shutdown(context.Context) error {
 		ar.cancelFn()
 	}
 	ar.inflightConcurrency.Wait()
-	return nil
+	return ar.samples.closeFile()
 }
 
 func (ar *metricsGenerator) nextMetrics(next pmetric.Metrics) error {
 	now := pcommon.NewTimestampFromTime(time.Now())
 
-	sample, err := ar.samples.Next()
-	if err != nil {
+	if err := ar.samples.next(next); err != nil {
 		return err
 	}
-	sample.CopyTo(next)
 
 	counter := ar.counter.Add(1)
 

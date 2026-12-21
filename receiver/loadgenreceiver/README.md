@@ -29,6 +29,12 @@ The receiver only rewrites timestamps to Now, and does not modify any other fiel
 
 See [./config.go](./config.go) for configurations.
 
+### JSONL replay
+
+Set `jsonl_file` under a signal to replay a file instead of the embedded data. Each line contains one OTLP JSON batch. Files ending in `.zst` or `.zstd` use Zstandard decompression. For other file names, set `compression: zstd` explicitly.
+
+The receiver reads one batch at a time and reopens the file for each replay pass. Keep the file unchanged while the receiver runs. `max_buffer_size` limits the scan buffer for a single batch, not the file. The default is 8 MiB (also used when the value is `0`). If the receiver finds a malformed or oversized batch during playback, it logs the file and line number and stops replaying that signal.
+
 ### Logs presets
 
 In addition to the default OpenTelemetry Demo embed and optional `jsonl_file`,
