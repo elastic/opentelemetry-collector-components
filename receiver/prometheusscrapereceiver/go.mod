@@ -3,7 +3,7 @@ module github.com/elastic/opentelemetry-collector-components/receiver/prometheus
 go 1.26.7
 
 require (
-	github.com/cenkalti/backoff/v7 v7.0.3
+	github.com/cenkalti/backoff/v7 v7.1.0
 	github.com/goccy/go-yaml v1.19.2
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/common v0.74.0
