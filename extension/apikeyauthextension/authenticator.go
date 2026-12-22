@@ -391,17 +391,17 @@ func evaluatePrivileges(resp *hasprivileges.Response, required []types.Applicati
 	if len(alternatives) == 0 || !allGranted(resp.Application, required) {
 		return nil, errPrivilegesDenied
 	}
+	matched := false
 	for _, alternative := range alternatives {
 		if !allGranted(resp.Application, alternative.checks) {
 			continue
 		}
-		// Existing configurations without IDs only need the allow decision.
-		if alternative.id == "" {
-			return data, nil
+		matched = true
+		if alternative.id != "" {
+			data.matchedPrivilegeSetIDs = append(data.matchedPrivilegeSetIDs, alternative.id)
 		}
-		data.matchedPrivilegeSetIDs = append(data.matchedPrivilegeSetIDs, alternative.id)
 	}
-	if len(data.matchedPrivilegeSetIDs) == 0 {
+	if !matched {
 		return nil, errPrivilegesDenied
 	}
 	return data, nil
