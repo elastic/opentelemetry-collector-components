@@ -1526,6 +1526,37 @@ func TestAuthenticator_AnyOfMatchedIDsWithSkippedAlternative(t *testing.T) {
 	assert.Equal(t, 1, calls)
 }
 
+func TestAuthenticator_AnyOfMatchedIDsWithPartialGrant(t *testing.T) {
+	var calls int
+	srv := newMockElasticsearch(t, newGrantingHasPrivilegesHandler(t, &calls, "example/first/write", "example/third/write"))
+	config := createDefaultConfig().(*Config)
+	for _, id := range []string{"first", "second", "third"} {
+		config.AnyOf = append(config.AnyOf, PrivilegeSetConfig{
+			ID: id,
+			ApplicationPrivileges: []ApplicationPrivilegesConfig{{
+				Application: "example",
+				Privileges:  []string{"write"},
+				Resources:   []string{id},
+			}},
+		})
+	}
+	authenticator := newTestAuthenticator(t, srv, config)
+	headers := map[string][]string{
+		"Authorization": {"ApiKey " + base64.StdEncoding.EncodeToString([]byte("id:secret"))},
+	}
+
+	// The denied middle alternative makes HasAllRequested false, so every
+	// granted alternative must be found by evaluating each one.
+	for range 2 {
+		ctx, err := authenticator.Authenticate(t.Context(), headers)
+		require.NoError(t, err)
+		auth := client.FromContext(ctx).Auth
+		require.NotNil(t, auth)
+		assert.Equal(t, []string{"first", "third"}, auth.GetAttribute(MatchedPrivilegeSetIDsAttribute))
+	}
+	assert.Equal(t, 1, calls)
+}
+
 func TestAuthenticator_AnyOfMatchedIDsCacheScopedBySource(t *testing.T) {
 	var calls int
 	srv := newMockElasticsearch(t, newGrantingHasPrivilegesHandler(t, &calls, "example/legacy:a/write", "example/scoped:b/write"))
