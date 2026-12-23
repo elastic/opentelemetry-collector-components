@@ -176,7 +176,24 @@ func (p *vercelPayloadParser) nextRecord() (rawRecord, error) {
 	return p.decoder.readRecord()
 }
 
+// errCaptureReader preserves the first non-EOF read error (such as
+// *http.MaxBytesError) because goccy/go-json's Stream.More converts stream
+// read failures inside an open array into a generic SyntaxError.
+type errCaptureReader struct {
+	r   io.Reader
+	err error
+}
+
+func (r *errCaptureReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) && r.err == nil {
+		r.err = err
+	}
+	return n, err
+}
+
 type vercelStreamDecoder struct {
+	capture     *errCaptureReader
 	reader      *bufio.Reader
 	decoder     *json.Decoder
 	initialized bool
@@ -187,8 +204,10 @@ type vercelStreamDecoder struct {
 }
 
 func newVercelStreamDecoder(reader io.Reader, options encoding.DecoderOptions) *vercelStreamDecoder {
-	buffered := bufio.NewReader(reader)
+	capture := &errCaptureReader{r: reader}
+	buffered := bufio.NewReader(capture)
 	return &vercelStreamDecoder{
+		capture:    capture,
 		reader:     buffered,
 		decoder:    newVercelJSONDecoder(buffered),
 		flushItems: options.FlushItems,
@@ -224,22 +243,50 @@ func (d *vercelStreamDecoder) flushReached(records, startOffset int64) bool {
 // decode reads the next record from the stream into v, handling both the JSON
 // array and NDJSON framings. It returns io.EOF once the stream is drained.
 func (d *vercelStreamDecoder) decode(v any) error {
+	err := d.decodeNext(v)
+	if d.capture.err != nil {
+		return d.capture.err
+	}
+	return err
+}
+
+func (d *vercelStreamDecoder) decodeNext(v any) error {
 	if err := d.init(); err != nil {
 		return err
 	}
-	if d.inArray {
-		if d.arrayDone {
-			return io.EOF
-		}
-		if !d.decoder.More() {
-			if _, err := d.decoder.Token(); err != nil {
-				return err
-			}
-			d.arrayDone = true
-			return io.EOF
-		}
+	if !d.inArray {
+		return d.decoder.Decode(v)
 	}
-	return d.decoder.Decode(v)
+	if d.arrayDone {
+		return io.EOF
+	}
+	if !d.decoder.More() {
+		token, err := d.decoder.Token()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return io.ErrUnexpectedEOF
+			}
+			return err
+		}
+		if token != json.Delim(']') {
+			return errors.New("expected closing ] for vercel payload array")
+		}
+		if _, err := d.decoder.Token(); err != nil {
+			if errors.Is(err, io.EOF) {
+				d.arrayDone = true
+				return io.EOF
+			}
+			return err
+		}
+		return errors.New("unexpected trailing data after vercel payload array")
+	}
+	if err := d.decoder.Decode(v); err != nil {
+		if errors.Is(err, io.EOF) {
+			return io.ErrUnexpectedEOF
+		}
+		return err
+	}
+	return nil
 }
 
 // readRecord reads the next record as raw bytes. Only the first record of a
@@ -278,8 +325,7 @@ func (d *vercelStreamDecoder) init() error {
 		if err != nil {
 			return err
 		}
-		delim, ok := token.(json.Delim)
-		if !ok || delim != '[' {
+		if token != json.Delim('[') {
 			return errors.New("expected vercel payload array")
 		}
 		d.inArray = true

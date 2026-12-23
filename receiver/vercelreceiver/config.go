@@ -29,9 +29,10 @@ const (
 	defaultEndpoint = ":4322"
 	defaultRoute    = "/"
 
-	// defaultFlushItems and defaultFlushBytes cap how many records or bytes a
-	// single decoded batch holds before it is handed to the pipeline, bounding
-	// per-request memory.
+	// defaultFlushItems and defaultFlushBytes are kept for backwards
+	// compatibility with existing configs. The receiver decodes each HTTP
+	// request into a single downstream Consume call, with memory bounded by
+	// ServerConfig.MaxRequestBodySize.
 	defaultFlushItems int64 = 1000
 	defaultFlushBytes int64 = 1 << 20 // 1MiB
 )
@@ -49,16 +50,17 @@ type Config struct {
 	Encoding     EncodingConfig           `mapstructure:"encoding"`
 }
 
-// EncodingConfig selects the encoding extension and the flush policy the
-// receiver uses to drive it. The extension owns the decoding mechanism; the
-// receiver owns the batch-size policy.
+// EncodingConfig selects the Vercel encoding extension.
 type EncodingConfig struct {
 	Extension component.ID `mapstructure:"extension"`
-	Flush     FlushConfig  `mapstructure:"flush"`
+	// Flush is deprecated and ignored. The receiver buffers each HTTP request
+	// into a single batch to prevent partial writes; bound request memory with
+	// max_request_body_size instead.
+	Flush FlushConfig `mapstructure:"flush"`
 }
 
-// FlushConfig bounds a decoded batch by record count and byte size. Whichever
-// limit is hit first ends the batch. A zero value disables that trigger.
+// FlushConfig is deprecated and kept so existing YAML configs continue to
+// unmarshal and validate.
 type FlushConfig struct {
 	Items int64 `mapstructure:"items"`
 	Bytes int64 `mapstructure:"bytes"`
