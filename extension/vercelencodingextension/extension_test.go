@@ -19,15 +19,20 @@ package vercelencodingextension
 
 import (
 	"bytes"
+	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/open-telemetry/opentelemetry-collector-contrib/extension/encoding"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/pkg/golden"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/pkg/pdatatest/plogtest"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/pkg/pdatatest/pmetrictest"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/extension"
@@ -350,6 +355,133 @@ func TestParserRoutesRequestByFirstRecordSchema(t *testing.T) {
 			require.Equal(t, tc.wantSignal, payloads[0].Signal)
 		})
 	}
+}
+
+func TestParserArrayFramingAndEOF(t *testing.T) {
+	t.Parallel()
+
+	ext := createTestExtension(t)
+
+	t.Run("empty inputs return io.EOF", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{name: "empty body", body: ""},
+			{name: "whitespace only", body: " \n\t\r "},
+			{name: "empty array", body: "[]"},
+			{name: "empty array with whitespace", body: " [ \n ] \t "},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := ext.NewVercelParser(
+					bytes.NewReader([]byte(tc.body)),
+					encoding.WithFlushItems(0),
+					encoding.WithFlushBytes(0),
+				)
+				require.ErrorIs(t, err, io.EOF)
+			})
+		}
+	})
+
+	t.Run("unclosed arrays and trailing data return parse errors", func(t *testing.T) {
+		for _, tc := range []struct {
+			name         string
+			body         string
+			flushItems   int64
+			wantPayloads int
+		}{
+			{name: "bare open bracket", body: `[`},
+			{name: "missing closing bracket", body: `[{"message":"one"}`},
+			{name: "trailing comma without closing bracket", body: `[{"message":"one"},`},
+			{name: "missing closing bracket across flushed chunks", body: `[{"message":"one"},{"message":"two"}`, flushItems: 1, wantPayloads: 2},
+			{name: "trailing garbage after array", body: `[{"message":"one"}] garbage`},
+			{name: "trailing JSON object after array", body: `[{"message":"one"}] {"message":"two"}`},
+			{name: "trailing JSON object after empty array", body: `[] {}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				parser, err := ext.NewVercelParser(
+					strings.NewReader(tc.body),
+					encoding.WithFlushItems(tc.flushItems),
+					encoding.WithFlushBytes(0),
+				)
+				gotPayloads := 0
+				for err == nil {
+					_, err = parser.Next()
+					if err == nil {
+						gotPayloads++
+					}
+				}
+				assert.Equal(t, tc.wantPayloads, gotPayloads)
+				require.Error(t, err)
+				assert.NotErrorIs(t, err, io.EOF)
+			})
+		}
+	})
+}
+
+func TestParserMaxBytesError(t *testing.T) {
+	t.Parallel()
+
+	ext := createTestExtension(t)
+
+	t.Run("body at exact max bytes limit succeeds", func(t *testing.T) {
+		body := `[{"message":"a"}]`
+		limitedBody := http.MaxBytesReader(httptest.NewRecorder(), io.NopCloser(strings.NewReader(body)), int64(len(body)))
+		parser, err := ext.NewVercelParser(limitedBody, encoding.WithFlushItems(0), encoding.WithFlushBytes(0))
+		require.NoError(t, err)
+		payloads := drainPayloads(t, parser)
+		require.Len(t, payloads, 1)
+		assert.Equal(t, 1, payloads[0].Logs.LogRecordCount())
+	})
+
+	cases := []struct {
+		name  string
+		body  string
+		limit int64
+	}{
+		{name: "leading whitespace exceeds limit", body: strings.Repeat(" ", 32) + `{"message":"one"}`, limit: 10},
+		{name: "array cut off mid-element", body: `[{"message":"this record exceeds the max bytes limit"}]`, limit: 20},
+		{name: "array cut off before closing bracket", body: `[{"message":"a"}]`, limit: 16},
+		{name: "array cut off after element comma", body: `[{"message":"a"},{"message":"b"}]`, limit: 17},
+		{name: "trailing whitespace after closing bracket exceeds limit", body: `[{"message":"a"}]` + strings.Repeat(" ", 32), limit: 20},
+		{name: "ndjson cut off mid-record", body: "{\"message\":\"a\"}\n{\"message\":\"exceeds limit\"}\n", limit: 25},
+		{name: "ndjson trailing whitespace exceeds limit", body: "{\"message\":\"a\"}\n" + strings.Repeat(" ", 32), limit: 20},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			limitedBody := http.MaxBytesReader(httptest.NewRecorder(), io.NopCloser(strings.NewReader(tc.body)), tc.limit)
+			_, err := ext.NewVercelParser(limitedBody, encoding.WithFlushItems(0), encoding.WithFlushBytes(0))
+			require.Error(t, err)
+			var maxBytesErr *http.MaxBytesError
+			assert.ErrorAs(t, err, &maxBytesErr)
+		})
+	}
+}
+
+func TestParserWholeRequestGrouping(t *testing.T) {
+	t.Parallel()
+
+	ext := createTestExtension(t)
+	var buf strings.Builder
+	const total = 1200
+	for i := range total {
+		fmt.Fprintf(&buf, `{"projectId":"proj_1","message":"msg-%d"}`+"\n", i)
+	}
+
+	parser, err := ext.NewVercelParser(
+		strings.NewReader(buf.String()),
+		encoding.WithFlushItems(0),
+		encoding.WithFlushBytes(0),
+	)
+	require.NoError(t, err)
+
+	payloads := drainPayloads(t, parser)
+	require.Len(t, payloads, 1)
+	assert.Equal(t, vercel.SignalLogs, payloads[0].Signal)
+	assert.Equal(t, 1, payloads[0].Logs.ResourceLogs().Len())
+	assert.Equal(t, 1, payloads[0].Logs.ResourceLogs().At(0).ScopeLogs().Len())
+	assert.Equal(t, total, payloads[0].Logs.LogRecordCount())
 }
 
 func createTestExtension(t *testing.T) *vercelEncodingExtension {
